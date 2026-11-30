@@ -185,3 +185,38 @@ def test_model_downloader_process_never_creates_diagnostic_log(tmp_path, monkeyp
         assert not logfile.parent.exists()
     finally:
         logging_setup.configure_logging(enabled=False)
+
+
+def test_second_gui_launch_never_opens_first_process_log(monkeypatch):
+    from voxlock_desktop import app
+
+    class FakeQtApp:
+        def setApplicationName(self, value):
+            pass
+        def setOrganizationName(self, value):
+            pass
+        def setQuitOnLastWindowClosed(self, value):
+            pass
+
+    calls = []
+
+    class LockedByFirstProcess:
+        def __init__(self):
+            pass
+        def acquire(self):
+            return False
+        def activate_existing(self):
+            calls.append("activated")
+            return True
+        def release(self):
+            calls.append("released")
+
+    monkeypatch.setattr(sys, "argv", ["voxlock-desktop"])
+    monkeypatch.setattr(app, "QApplication", lambda argv: FakeQtApp())
+    monkeypatch.setattr(app, "SingleInstance", LockedByFirstProcess)
+    monkeypatch.setattr(
+        app, "configure_logging",
+        lambda **kw: pytest.fail("A duplicate GUI must not open the active log file")
+    )
+    app.main()
+    assert calls == ["activated", "released"]
