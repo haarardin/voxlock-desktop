@@ -18,6 +18,7 @@ import soundfile as sf
 from PySide6.QtCore import QThread, Signal
 
 from .devices import BLOCK, SAMPLE_RATE, make_session
+from .model_store import require_local_model
 
 logger = logging.getLogger(__name__)
 
@@ -206,11 +207,17 @@ class IsolationWorker(QThread):
         preview_clean: list[np.ndarray] = []
         preview_left = 0
         try:
-            # Slow model initialization and possible download stay off the GUI thread.
-            logger.info("Starting VoxLock ONNX model, precision=int8")
+            # Never call VoxLock's implicit download(); missing/corrupt weights
+            # produce a finite error and the worker exits. The installer bundles them.
+            if self.cancelled.is_set():
+                return
+            model_dir = require_local_model(cancelled=self.cancelled)
+            if self.cancelled.is_set():
+                return
+            logger.info("Loading offline VoxLock ONNX model from %s", model_dir)
             import voxlock
 
-            model = voxlock.VoxLock(precision="int8", threads=1)
+            model = voxlock.VoxLock(model_dir=str(model_dir), precision="int8", threads=1)
             if self.cancelled.is_set():
                 return
             if self.voice_sample:
