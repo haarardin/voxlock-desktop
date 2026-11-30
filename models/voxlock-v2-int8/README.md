@@ -1,55 +1,43 @@
-# Pinned VoxLock INT8 model (provided manually)
+# VoxLock INT8 model — local model directory
 
-**Please add exactly these files to this directory before building installers:**
+**Do not commit model weights to GitHub.** The app downloads these files
+automatically on the first attempt to start isolation and stores them in its own
+model directory, not in the Hugging Face cache.
 
-```text
-models/voxlock-v2-int8/
-├── enroll.onnx
-├── chunk_int8.onnx
-├── config.yaml
-└── README.md
-```
+If the download fails (including timeouts), VoxLock Desktop shows a
+**visible error dialog with the exact writable directory**, leaves the app
+responsive, and allows manual installation.
 
-Download the exact files from the upstream Hugging Face model repository at the
-**pinned revision** `2413b292bc2c337bfc19a9802aaf3e011e68e9c4`:
+## Manual installation
+
+Use the exact upstream revision `2413b292bc2c337bfc19a9802aaf3e011e68e9c4`:
 
 - [enroll.onnx](https://huggingface.co/arbazsiddiqui/voxlock/resolve/2413b292bc2c337bfc19a9802aaf3e011e68e9c4/onnx/v2/enroll.onnx?download=true)
 - [chunk_int8.onnx](https://huggingface.co/arbazsiddiqui/voxlock/resolve/2413b292bc2c337bfc19a9802aaf3e011e68e9c4/onnx/v2/chunk_int8.onnx?download=true)
 - [config.yaml](https://huggingface.co/arbazsiddiqui/voxlock/resolve/2413b292bc2c337bfc19a9802aaf3e011e68e9c4/config.yaml?download=true)
 
-**Do not place files in the Hugging Face cache**; this app never loads model
-files from the global cache.
+All **three files go directly inside the same model folder**, without
+`onnx/v2` subfolders. `manifest.json` is optional for manually copied
+files; downloaded models include a generated SHA-256 manifest. If you replace
+ONNX files manually, delete the existing manifest as well.
 
-## Add files to this PR branch
+Typical install locations:
+- Windows: `%LOCALAPPDATA%\Programs\VoxLock Desktop\models\voxlock-v2-int8\`
+- Debian (installed .deb): `~/.local/share/voxlock-desktop/models/voxlock-v2-int8/`
+- Source checkout: `<repository>/models/voxlock-v2-int8/`
 
-```bash
-git fetch origin
-git switch feat/bundled-local-model-offline
-git pull --ff-only
-# Copy the three model files into models/voxlock-v2-int8/
-git add models/voxlock-v2-int8/enroll.onnx \
-        models/voxlock-v2-int8/chunk_int8.onnx \
-        models/voxlock-v2-int8/config.yaml
-git commit -m "assets: include pinned VoxLock INT8 model"
-git push origin feat/bundled-local-model-offline
-```
+**Why Linux differs:** `/opt/voxlock-desktop` is root-owned when installed
+via APT. Downloads must not require `sudo` or change the program directory
+to world-writable. The per-user application data folder is the safe equivalent.
 
-**Upload via git rather than GitHub's web UI:** model files can exceed the
-browser upload size limit. GitHub rejects files over 100 MiB; if any individual
-file exceeds this limit, discuss Git LFS and ensure CI checks it out.
+To override the folder for special deployments, set `VOXLOCK_MODEL_DIR`
+to a writable absolute directory when launching the app.
 
-## Build behavior
+## Troubleshooting
 
-The CI pipeline executes `packaging/stage_model.py` to copy these files into
-the application's `models/voxlock-v2-int8/` directory and generate a
-`manifest.json` with SHA-256 checksums. The resulting `.deb` installs under
-`/opt/voxlock-desktop/models/voxlock-v2-int8/`; the Windows installer stores
-the weights next to `VoxLockDesktop.exe` under `models/voxlock-v2-int8/`.
+If the model cannot be downloaded, the error message includes the destination
+folder and the precise missing files. Once the files are copied manually, click
+**Start processing** again. No reinstall is required.
 
-Both installers are **offline-capable**: they do not download models at runtime
-and will refuse to run inference with missing, corrupt or incompatible model
-files. The GitHub Actions packaging workflow **will fail intentionally** until
-the three requested files have been added to this branch.
-
-The upstream VoxLock model is Apache-2.0 licensed; include any notices needed
-for redistribution.
+Only model weights are fetched via HTTPS. Microphone audio and the voice
+profile are processed and stored locally.
