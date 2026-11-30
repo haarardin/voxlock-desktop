@@ -14,7 +14,28 @@ LOGGING_BACKUP_COUNT = 2
 
 
 class PrivateRotatingHandler(RotatingFileHandler):
-    """Create log files readable only by the current user on POSIX."""
+    """Private rotating logs that cannot reopen after being disabled."""
+
+    def __init__(self, *args, **kwargs):
+        self._recording_enabled = True
+        super().__init__(*args, **kwargs)
+
+    def emit(self, record):
+        # A concurrent worker may have captured this handler reference just
+        # before the Settings toggle detached and closed it. Ignore that late
+        # emit instead of reopening the file (Windows blocks its deletion).
+        if self._recording_enabled:
+            super().emit(record)
+
+    def close(self):
+        # Handler.handle() and FileHandler.close() share a reentrant lock.
+        # Set the flag under that lock to prevent a late emit reopening it.
+        self.acquire()
+        try:
+            self._recording_enabled = False
+            super().close()
+        finally:
+            self.release()
 
     def _open(self):
         fd = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
