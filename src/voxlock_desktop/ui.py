@@ -106,6 +106,7 @@ class MainWindow(QMainWindow):
         self.recorder: EnrollmentWorker | None = None
         self.preview_paths: tuple[str, str] | None = None
         self._quit_requested = False
+        self._startup_in_progress = False
         self._last_processing_error = None
         self.enable_tray = enable_tray
         self.setWindowTitle("VoxLock Desktop")
@@ -571,6 +572,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("input", microphone)
         self.settings.setValue("output", output or "")
         self._last_processing_error = None
+        self._startup_in_progress = True
         self.worker = IsolationWorker(microphone, output, sample, parent=self)
         self.worker.ready.connect(self._processing_ready)
         self.worker.levels.connect(self._levels)
@@ -610,6 +612,7 @@ class MainWindow(QMainWindow):
     def _processing_ready(self, source: str):
         if self.worker is None or self.worker.cancelled.is_set():
             return
+        self._startup_in_progress = False
         self.status.setText("●  Защита включена")
         self.status.setObjectName("ok")
         self.status.style().unpolish(self.status)
@@ -647,6 +650,7 @@ class MainWindow(QMainWindow):
         self.preview_button.setEnabled(False)
 
     def _worker_finished(self):
+        self._startup_in_progress = False
         self.worker = None
         self._processing_stopped()
         if self._quit_requested:
@@ -704,7 +708,11 @@ class MainWindow(QMainWindow):
         self._finish_quit_if_idle()
 
     def closeEvent(self, event):
-        if not self._quit_requested and self.tray and self.tray.isVisible():
+        # Closing the window during a model download must stop the child
+        # and exit, not silently hide the stalled-looking app in the tray.
+        if self._startup_in_progress:
+            self.quit_app()
+        elif not self._quit_requested and self.tray and self.tray.isVisible():
             self.hide()
             self.tray.showMessage(
                 "VoxLock Desktop", "Приложение продолжает работать в трее.",
