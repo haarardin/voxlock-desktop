@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -17,6 +19,15 @@ from .model_store import (
     MANIFEST_FILE, MODEL_FILES, MODEL_REPO, MODEL_REVISION,
     require_local_model,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def report(message: str) -> None:
+    logger.info("%s", message)
+    if sys.stdout is not None:
+        print(message, flush=True)
+
 
 SOCKET_TIMEOUT = 12.0
 MAX_BYTES = 256 * 1024 * 1024
@@ -83,14 +94,14 @@ def download_model(directory: Path) -> Path:
             with path.open("rb") as file:
                 if file.read(64).startswith(b"version https://git-lfs.github.com/spec/v1"):
                     raise RuntimeError(f"Not real ONNX weights: {path}")
-            print(f"Existing model file: {name}", flush=True)
+            report(f"Existing model file: {name}")
             sha = hashlib.sha256()
             with path.open("rb") as stream:
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
                     sha.update(block)
             entries[name] = {"size": path.stat().st_size, "sha256": sha.hexdigest()}
             continue
-        print(f"Downloading model file: {name}", flush=True)
+        report(f"Downloading model file: {name}")
         digest, size = _download_one(directory, name, remote)
         entries[name] = {"size": size, "sha256": digest}
 
