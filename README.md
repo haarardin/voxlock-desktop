@@ -4,9 +4,88 @@ Native desktop UI for **local, real-time voice isolation** on Linux and Windows.
 Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock) and built with
 Python, PySide6 and ONNX Runtime.
 
-**Status: manually testable MVP.** UI, voice enrollment, audio routing, levels
-and five-second before/after recordings are implemented. Actual audio hardware
-operation has **not** been verified on a real Linux or Windows machine yet.
+**Status: manually testable MVP.** The source-based app's Linux microphone
+capture and speaker isolation have been tested on Debian 13 by the project
+owner. Linux package installation and Windows hardware/audio are pending
+manual checks; workflow smoke tests only verify executable startup.
+
+## Prebuilt installers (GitHub Actions)
+
+The CI workflow **Build Linux DEB and Windows installer** builds two x64
+installers from the current branch and uploads them as workflow artifacts.
+See [Actions / Build Linux DEB and Windows installer](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-installers.yml).
+Select the latest successful run on `feat/cross-platform-desktop-mvp`
+and download its artifacts:
+
+- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.1.0-1_amd64.deb`
+- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.1.0-windows-x64-setup.exe`
+
+GitHub may require a signed-in account to download workflow artifacts.
+Artifacts are available for 30 days; the `.exe` and `.deb` are inside
+the respective downloaded ZIP archives.
+
+### Install the DEB on Debian 13 KDE
+
+```bash
+sudo apt install ./voxlock-desktop_0.1.0-1_amd64.deb
+voxlock-desktop
+# Or launch VoxLock Desktop from KDE's application menu.
+```
+
+All Python dependencies and the app executable are bundled; you do not
+need a separate venv. The package installs `pulseaudio-utils` through APT.
+PipeWire / PulseAudio must already provide a working audio session.
+To uninstall the package without deleting voice profiles:
+
+```bash
+sudo apt purge voxlock-desktop
+```
+
+### Install the EXE on Windows 10/11 x64
+
+1. Download and unpack the Windows workflow artifact.
+2. Run `VoxLockDesktop-0.1.0-windows-x64-setup.exe`.
+3. Install VoxLock Desktop into your user profile; no Python or Git required.
+4. Install [VB-CABLE](https://vb-audio.com/Cable/) separately
+   (it is a virtual audio driver, **not included** in the installer).
+5. In VoxLock Desktop, select your physical input microphone and VB-CABLE's
+   **CABLE Input** as the output. In calling apps choose **CABLE Output**.
+6. Record an eight-second voice profile and test local before/after recordings.
+
+The installer is **not code-signed**. Windows SmartScreen may show a
+reputation warning; only run the installer you downloaded from your own
+GitHub Actions run. The app creates Start Menu shortcuts and offers a
+desktop shortcut, and it can be uninstalled through Windows Settings.
+User voice profiles and model caches remain after uninstall.
+
+The ONNX model weights (~74 MB) are downloaded on first use; they are not
+bundled. Your voice samples and isolation run locally after download.
+
+### Build installers locally
+
+Linux (Debian 13 with Python 3.12 and development dependencies):
+
+```bash
+python -m pip install . 'pyinstaller>=6.15,<7'
+python packaging/build_bundle.py --target linux
+bash packaging/linux/build_deb.sh
+```
+
+Windows (Python 3.12, Inno Setup 6, Windows PowerShell):
+
+```powershell
+python -m pip install ".[windows]" "pyinstaller>=6.15,<7" pillow
+python packaging/generate_icon.py
+python packaging/build_bundle.py --target windows
+$version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+$iscc = Join-Path "${env:ProgramFiles(x86)}" "Inno Setup 6\ISCC.exe"
+$bundle = (Resolve-Path ".\dist\VoxLockDesktop").Path
+$icon = (Resolve-Path ".\build\icons\voxlock.ico").Path
+& $iscc "/DAppVersion=$version" "/DBundleDir=$bundle" "/DIconPath=$icon" "packaging\windows\VoxLockDesktop.iss"
+```
+
+The workflows smoke-test frozen app startup. They **do not** test microphone
+input, actual speaker separation, or VB-CABLE interaction on physical hardware.
 
 ## Linux: Debian 13 / KDE / PipeWire
 
@@ -165,8 +244,8 @@ tests/
 
 ## Known limitations
 
-This is a **source-based MVP**: no .deb, .exe installer or autostart service
-yet. VoxLock documents 24 ms **algorithmic** latency, but full end-to-end
+This is an **MVP with test installers**, not a signed production release;
+there is no autostart service yet. VoxLock documents 24 ms **algorithmic** latency, but full end-to-end
 latency is unmeasured and larger. A slow CPU can cause dropouts. Devices
 may reject the selected audio format. Windows virtual mic needs an external
 driver. On Linux, crash leftovers can be inspected with
