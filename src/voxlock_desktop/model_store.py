@@ -81,8 +81,10 @@ def require_local_model(directory: Path | None = None,
         path = directory / name
         if not path.is_file() or path.stat().st_size < (1024 if name.endswith(".onnx") else 1):
             missing.append(name)
-        elif path.open("rb").read(64).startswith(b"version https://git-lfs.github.com/spec/v1"):
-            missing.append(name + " (Git LFS pointer)")
+        else:
+            with path.open("rb") as stream:
+                if stream.read(64).startswith(b"version https://git-lfs.github.com/spec/v1"):
+                    missing.append(name + " (Git LFS pointer)")
     if missing:
         raise LocalModelError(
             f"Missing or incomplete VoxLock model files: {', '.join(missing)}. "
