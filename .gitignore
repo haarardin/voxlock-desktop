@@ -15,10 +15,7 @@ dist/
 *.flac
 *.onnx
 
-# Only the pinned release model files may be committed in this directory.
-!models/voxlock-v2-int8/enroll.onnx
-!models/voxlock-v2-int8/chunk_int8.onnx
-# The manifest is generated automatically during packaging.
+# Downloaded/manual model files are local user data, never git assets.
 models/voxlock-v2-int8/manifest.json
 *.safetensors
 
