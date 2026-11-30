@@ -47,16 +47,19 @@ The Windows EXE and Linux DEB are self-contained applications; the ONNX
 model is downloaded at first use, and Windows still requires a separately
 installed VB-CABLE driver. The release is **unsigned**.
 
+**Development build version:** `0.0.2` (PR #2). The tagged `v0.0.1`
+release remains unchanged; do not use its older installers to test this PR.
+
 ## Prebuilt installers (GitHub Actions)
 
 The CI workflow **Build Linux DEB and Windows installer** builds two x64
 installers from the current branch and uploads them as workflow artifacts.
 See [Actions / Build Linux DEB and Windows installer](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-installers.yml).
-Select the latest successful run on `main`
+Select the latest successful run on the PR branch `feat/bundled-local-model-offline`
 and download its artifacts:
 
-- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.1-1_amd64.deb`
-- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.1-windows-x64-setup.exe`
+- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.2-1_amd64.deb`
+- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.2-windows-x64-setup.exe`
 
 GitHub may require a signed-in account to download workflow artifacts.
 Artifacts are available for 30 days; the `.exe` and `.deb` are inside
@@ -65,7 +68,7 @@ the respective downloaded ZIP archives.
 ### Install the DEB on Debian 13 KDE
 
 ```bash
-sudo apt install ./voxlock-desktop_0.0.1-1_amd64.deb
+sudo apt install ./voxlock-desktop_0.0.2-1_amd64.deb
 voxlock-desktop
 # Or launch VoxLock Desktop from KDE's application menu.
 ```
@@ -82,7 +85,7 @@ sudo apt purge voxlock-desktop
 ### Install the EXE on Windows 10/11 x64
 
 1. Download and unpack the Windows workflow artifact.
-2. Run `VoxLockDesktop-0.0.1-windows-x64-setup.exe`.
+2. Run `VoxLockDesktop-0.0.2-windows-x64-setup.exe`.
 3. Install VoxLock Desktop into your user profile; no Python or Git required.
 4. Install [VB-CABLE](https://vb-audio.com/Cable/) separately
    (it is a virtual audio driver, **not included** in the installer).
