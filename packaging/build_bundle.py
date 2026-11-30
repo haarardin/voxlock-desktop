@@ -26,7 +26,7 @@ def main():
         "--hidden-import", "voxlock",
         "--hidden-import", "voxlock.core",
         "--hidden-import", "onnxruntime",
-        # No model downloads are supported at runtime. Reject accidental HF paths.
+        # Our direct HTTPS downloader uses urllib, never the global HF cache SDK.
         "--exclude-module", "huggingface_hub",
         "--hidden-import", "sounddevice",
         # PySide6 is a meta-package; this GUI does not use embedded browsers.
