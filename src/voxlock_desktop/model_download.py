@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 
 from .model_store import (
     MANIFEST_FILE, MODEL_FILES, MODEL_REPO, MODEL_REVISION,
-    require_local_model,
+    LocalModelError, require_local_model,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,29 +78,68 @@ def download_model(directory: Path) -> Path:
     directory = Path(directory).expanduser().absolute()
     try:
         return require_local_model(directory)
-    except Exception:
+    except (OSError, LocalModelError):
         pass
 
     directory.mkdir(parents=True, exist_ok=True)
-    # Any old hash manifest is invalid until a complete successful download.
-    # User-supplied files remain valid and can be used after removing it.
     manifest_path = directory / MANIFEST_FILE
-    manifest_path.unlink(missing_ok=True)
+
+    # A previous download can have left one corrupted weight alongside valid
+    # files. Reuse an existing file only if it matches the *previous* manifest.
+    # Otherwise its size alone is insufficient proof that it is a good model.
+    existing_manifest = None
+    if manifest_path.is_file():
+        try:
+            candidate = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(candidate, dict)
+                and candidate.get("repository") == MODEL_REPO
+                and candidate.get("revision") == MODEL_REVISION
+                and candidate.get("precision") == "int8"
+                and isinstance(candidate.get("files"), dict)
+            ):
+                existing_manifest = candidate
+        except (OSError, ValueError):
+            pass
+
     entries = {}
     for name, remote in MODEL_FILES.items():
         path = directory / name
-        # Preserve already complete manually placed files.
-        if path.is_file() and path.stat().st_size >= (1024 if name.endswith(".onnx") else 1):
+        size = path.stat().st_size if path.is_file() else 0
+        reuse = size >= (1024 if name.endswith(".onnx") else 1)
+        if reuse:
             with path.open("rb") as file:
-                if file.read(64).startswith(b"version https://git-lfs.github.com/spec/v1"):
-                    raise RuntimeError(f"Not real ONNX weights: {path}")
-            report(f"Existing model file: {name}")
+                reuse = not file.read(64).startswith(
+                    b"version https://git-lfs.github.com/spec/v1"
+                )
+        digest = None
+        if reuse:
             sha = hashlib.sha256()
             with path.open("rb") as stream:
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
                     sha.update(block)
-            entries[name] = {"size": path.stat().st_size, "sha256": sha.hexdigest()}
+            digest = sha.hexdigest()
+
+        if existing_manifest is not None:
+            expected = existing_manifest["files"].get(name)
+            # If a manifest exists and the file does not match it, the file
+            # was damaged or replaced; fetch it afresh instead of trusting
+            # and re-signing that damaged copy.
+            reuse = (
+                reuse
+                and isinstance(expected, dict)
+                and expected.get("size") == size
+                and expected.get("sha256") == digest
+            )
+        elif manifest_path.is_file():
+            # Invalid/stale manifest -> no trust in existing bytes.
+            reuse = False
+
+        if reuse:
+            report(f"Existing model file: {name}")
+            entries[name] = {"size": size, "sha256": digest}
             continue
+
         report(f"Downloading model file: {name}")
         digest, size = _download_one(directory, name, remote)
         entries[name] = {"size": size, "sha256": digest}
