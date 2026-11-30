@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
+import sys
 import time
 
 import pytest
@@ -138,3 +139,49 @@ def test_log_preference_survives_settings_reload():
         else:
             settings.remove(LOGGING_SETTING_KEY)
         settings.sync()
+
+
+def test_detached_handler_cannot_recreate_log_after_disable(tmp_path, monkeypatch):
+    from voxlock_desktop import logging_setup
+
+    path = tmp_path / "logs" / "voxlock-desktop.log"
+    monkeypatch.setattr(logging_setup, "log_file", lambda: path)
+    root = logging.getLogger("voxlock_desktop")
+    try:
+        logging_setup.configure_logging(enabled=True)
+        old_file_handler = next(
+            h for h in root.handlers
+            if isinstance(h, logging_setup.PrivateRotatingHandler)
+        )
+        logging_setup.configure_logging(enabled=False)
+        path.unlink()
+        # Emulate an in-flight logging call that already captured the old
+        # handler just before the UI disabled logging.
+        old_file_handler.handle(logging.makeLogRecord({
+            "name": "voxlock_desktop.engine", "levelno": logging.ERROR,
+            "levelname": "ERROR", "msg": "late message after shutdown", "args": (),
+        }))
+        assert not path.exists()
+    finally:
+        logging_setup.configure_logging(enabled=False)
+
+
+def test_model_downloader_process_never_creates_diagnostic_log(tmp_path, monkeypatch):
+    from voxlock_desktop import app, logging_setup, model_download
+
+    logfile = tmp_path / "logs" / "voxlock-desktop.log"
+    directory = tmp_path / "weights"
+    monkeypatch.setattr(logging_setup, "log_file", lambda: logfile)
+    # This test explicitly simulates logging enabled in the parent UI.
+    monkeypatch.setattr(app, "is_diagnostic_logging_enabled", lambda: True)
+    monkeypatch.setattr(model_download, "download_model", lambda path: path)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["voxlock-desktop", "--download-model", "--model-dir", str(directory)]
+    )
+    try:
+        app.main()
+        assert not logfile.exists()
+        assert not logfile.parent.exists()
+    finally:
+        logging_setup.configure_logging(enabled=False)
