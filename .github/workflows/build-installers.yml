@@ -87,6 +87,29 @@ jobs:
         run: |
           $p = Start-Process -FilePath (Resolve-Path ".\dist\VoxLockDesktop\VoxLockDesktop.exe").Path -ArgumentList @("--smoke-test", "--no-tray") -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Frozen Windows app failed: $($p.ExitCode)" }
+      - name: Reject blocked model downloads promptly (windowed Windows EXE)
+        shell: pwsh
+        env:
+          HTTPS_PROXY: http://127.0.0.1:1
+          HTTP_PROXY: http://127.0.0.1:1
+          NO_PROXY: ""
+        run: |
+          $env:VOXLOCK_MODEL_DIR = Join-Path $env:RUNNER_TEMP "voxlock-model-no-network"
+          $exe = (Resolve-Path ".\dist\VoxLockDesktop\VoxLockDesktop.exe").Path
+          $proc = Start-Process -FilePath $exe -ArgumentList @("--download-model") -PassThru
+          try {
+            if (!$proc.WaitForExit(40000)) { throw "Windowed model download did not stop within 40 seconds" }
+            if ($proc.ExitCode -ne 2) { throw "Expected a download failure (exit 2), got $($proc.ExitCode)" }
+            $marker = Join-Path $env:VOXLOCK_MODEL_DIR ".last-download-error.txt"
+            if (!(Test-Path $marker)) { throw "Missing actionable download error marker: $marker" }
+            $message = Get-Content -Raw $marker
+            if ($message -notmatch "Error|Refused|Failed|Timeout|URLError") {
+              throw "Unexpected model download failure details: $message"
+            }
+          }
+          finally {
+            if (!$proc.HasExited) { $proc.Kill() }
+          }
       - name: Install Inno Setup when missing
         shell: pwsh
         run: |
