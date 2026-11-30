@@ -9,7 +9,7 @@ import sys
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from .logging_setup import configure_logging
+from .logging_setup import configure_logging, is_diagnostic_logging_enabled
 from .model_store import local_model_directory, require_local_model
 from .single_instance import SingleInstance
 from .ui import MainWindow
@@ -34,7 +34,7 @@ def main() -> None:
                         help="Override destination directory for --download-model")
     args, qt_args = parser.parse_known_args()
 
-    configure_logging(debug=args.debug)
+    configure_logging(debug=args.debug, enabled=is_diagnostic_logging_enabled())
     logger.info("Starting application; Qt options: %s", qt_args)
     if args.download_model:
         from pathlib import Path
@@ -89,7 +89,10 @@ def main() -> None:
             # Keep the lock alive through the entire native Qt event loop;
             # it must not be a temporary object or disappear during startup.
             app._single_instance = single
-            window = MainWindow(enable_tray=not (args.no_tray or args.smoke_test))
+            window = MainWindow(
+                enable_tray=not (args.no_tray or args.smoke_test),
+                debug_logging=args.debug,
+            )
             single.listen(window._show_from_tray)
             window.show()
             logger.info("Window shown (visible=%s, tray_enabled=%s)",
