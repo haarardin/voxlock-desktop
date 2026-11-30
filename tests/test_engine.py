@@ -44,7 +44,8 @@ def test_enrolled_stream_outputs_only_model_audio_and_cleans_up(monkeypatch):
             return np.zeros_like(block)
 
     class FakeModel:
-        def __init__(self, precision, threads):
+        def __init__(self, model_dir, precision, threads):
+            assert model_dir == "/test/local/models"
             assert precision == "int8"
             assert threads == 1
 
@@ -57,6 +58,8 @@ def test_enrolled_stream_outputs_only_model_audio_and_cleans_up(monkeypatch):
         load_audio=lambda path: np.zeros(engine.SAMPLE_RATE * 3, np.float32),
     )
     monkeypatch.setitem(sys.modules, "voxlock", fake_voxlock)
+    monkeypatch.setattr(engine, "require_local_model",
+                        lambda **kwargs: "/test/local/models")
     monkeypatch.setattr(engine, "make_session",
                         lambda microphone, output: FakeSession())
 
