@@ -23,7 +23,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e .
-voxlock-desktop
+voxlock-desktop --debug --no-tray
 ~~~
 
 The first time the processing starts, VoxLock downloads approximately 74 MB
@@ -41,6 +41,43 @@ voxlock download
 4. To compare, click **Record comparison (5 seconds)** and open the
    locally saved before/after WAVs using the interface.
 5. Stop the app when finished; its virtual audio modules are unloaded.
+
+## Debugging startup or missing voice recordings (Debian)
+
+Use the branch from PR #1 (not a local branch based on main):
+
+~~~bash
+git fetch origin
+git switch feat/cross-platform-desktop-mvp
+git pull --ff-only
+source .venv/bin/activate
+python -m pip install -e .
+voxlock-desktop --debug --no-tray 2>&1 | tee ~/voxlock-desktop-terminal.log
+~~~
+
+The app now logs startup and microphone capture events to both stderr and a
+persistent log. The Linux log location defaults to:
+
+~~~text
+~/.local/state/voxlock-desktop/logs/voxlock-desktop.log
+~~~
+
+The `--no-tray` option disables the KDE tray while diagnosing window issues.
+The microphone recording card shows status/progress next to its button,
+and an error dialog appears if capture fails. Capture stalls time out after
+4 seconds without data rather than waiting forever.
+
+Read the last errors with:
+
+~~~bash
+tail -n 100 ~/.local/state/voxlock-desktop/logs/voxlock-desktop.log
+pactl info
+pactl list short sources
+~~~
+
+When the log reports no microphone audio, test physical input with PulseAudio
+tools separately. The app expects an actual input source (not a sink monitor).
+Ctrl+C in the terminal now requests a clean shutdown.
 
 The virtual microphone is only available while processing is running.
 It uses PulseAudio-compatible modules available through PipeWire. No root
