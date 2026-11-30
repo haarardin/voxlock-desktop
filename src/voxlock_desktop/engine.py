@@ -238,9 +238,14 @@ class IsolationWorker(QThread):
                 except subprocess.TimeoutExpired:
                     continue
             if process.returncode:
+                marker = model_dir / ".last-download-error.txt"
+                try:
+                    detail = marker.read_text(encoding="utf-8").strip()[-1500:]
+                except OSError:
+                    detail = ""
                 raise RuntimeError(
                     f"Model download failed (exit {process.returncode}). "
-                    f"{output.strip() or 'Network unavailable or server rejected the request.'}"
+                    f"{detail or output.strip() or 'Network unavailable or server rejected the request.'}"
                 )
             return require_local_model(model_dir, cancelled=self.cancelled)
         except (RuntimeError, OSError, TimeoutError) as exc:
