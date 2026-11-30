@@ -34,7 +34,12 @@ def main() -> None:
                         help="Override destination directory for --download-model")
     args, qt_args = parser.parse_known_args()
 
-    configure_logging(debug=args.debug, enabled=is_diagnostic_logging_enabled())
+    # Model downloads run in a separate process. Never give that child a
+    # persistent log handle: otherwise turning logs off while it is downloading
+    # would leave the child writing until it exits. Errors are returned via the
+    # bounded subprocess and a local .last-download-error.txt marker instead.
+    logging_enabled = is_diagnostic_logging_enabled() and not args.download_model
+    configure_logging(debug=args.debug, enabled=logging_enabled)
     logger.info("Starting application; Qt options: %s", qt_args)
     if args.download_model:
         from pathlib import Path
