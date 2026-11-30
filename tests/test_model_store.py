@@ -236,3 +236,20 @@ def test_stop_handles_downloader_that_exits_during_terminate():
     worker._download_proc = RacingProcess()
     worker.stop()
     assert worker.cancelled.is_set()
+
+
+def test_cleanup_stale_download_chunks_avoids_active_transfers(tmp_path, monkeypatch):
+    old = tmp_path / ".chunk_int8.onnx.abcd.part"
+    active = tmp_path / ".enroll.onnx.efgh.part"
+    old.write_bytes(b"partial weights")
+    active.write_bytes(b"still downloading")
+    from voxlock_desktop.model_download import STALE_PART_SECONDS
+    monkeypatch.setattr(model_download.time, "time",
+                        lambda: old.stat().st_mtime + STALE_PART_SECONDS + 1)
+    # Force the active file to have a fresh modified time.
+    import os
+    recent = old.stat().st_mtime + STALE_PART_SECONDS
+    os.utime(active, (recent, recent))
+    model_download._remove_stale_parts(tmp_path)
+    assert not old.exists()
+    assert active.exists()
