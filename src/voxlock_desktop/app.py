@@ -34,15 +34,23 @@ def main() -> None:
     configure_logging(debug=args.debug)
     logger.info("Starting application; Qt options: %s", qt_args)
     if args.download_model:
+        from pathlib import Path
+        from .model_download import download_model
+        path = Path(args.model_dir) if args.model_dir else local_model_directory()
+        marker = path / ".last-download-error.txt"
         try:
-            from pathlib import Path
-            from .model_download import download_model
-            path = download_model(Path(args.model_dir) if args.model_dir else local_model_directory())
-            logger.info("App-local VoxLock model is ready: %s", path)
+            marker.unlink(missing_ok=True)
+            result = download_model(path)
+            logger.info("App-local VoxLock model is ready: %s", result)
             return
-        except Exception:
+        except Exception as exc:
             logger.exception("Model download failed")
-            raise
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+                marker.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+            except OSError:
+                logger.warning("Could not write download failure marker: %s", marker)
+            raise SystemExit(2) from exc
     if args.smoke_model:
         try:
             model_dir = require_local_model()
