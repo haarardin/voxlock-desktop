@@ -222,3 +222,17 @@ def test_downloader_spawn_failure_gives_manual_recovery_path(tmp_path, monkeypat
     assert "permission denied" in str(exc.value)
     assert "enroll.onnx" in str(exc.value)
     assert str(tmp_path) in str(exc.value)
+
+
+def test_stop_handles_downloader_that_exits_during_terminate():
+    worker = engine.IsolationWorker("test_microphone", None, None)
+
+    class RacingProcess:
+        def poll(self):
+            return None
+        def terminate(self):
+            raise ProcessLookupError("child already exited")
+
+    worker._download_proc = RacingProcess()
+    worker.stop()
+    assert worker.cancelled.is_set()
