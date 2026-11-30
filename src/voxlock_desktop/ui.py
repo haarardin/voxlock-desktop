@@ -718,7 +718,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         # Closing the window during a model download must stop the child
         # and exit, not silently hide the stalled-looking app in the tray.
-        if self._startup_in_progress:
+        if self._startup_in_progress or self._last_processing_error is not None:
+            # After a startup/runtime failure, close really means Quit; do
+            # not hide a failed app in the system tray and look frozen.
             self.quit_app()
         elif not self._quit_requested and self.tray and self.tray.isVisible():
             self.hide()
