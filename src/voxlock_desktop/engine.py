@@ -190,7 +190,11 @@ class IsolationWorker(QThread):
         with self._download_lock:
             proc = self._download_proc
         if proc is not None and proc.poll() is None:
-            proc.terminate()
+            try:
+                proc.terminate()
+            except OSError:
+                # The child may have exited between poll() and terminate().
+                logger.debug("Downloader already exited during cancellation")
         if self.session:
             self.session.abort_capture()
 
@@ -212,10 +216,17 @@ class IsolationWorker(QThread):
                   "--download-model", "--model-dir", str(model_dir)]
         )
         logger.info("Starting bounded local model download to %s", model_dir)
-        process = subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, errors="replace"
-        )
+        try:
+            process = subprocess.Popen(
+                argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, errors="replace"
+            )
+        except OSError as exc:
+            raise LocalModelError(
+                f"Model download could not start: {exc}\n"
+                f"Save enroll.onnx, chunk_int8.onnx and config.yaml manually in:\n"
+                f"{model_dir}\nThen press Start again."
+            ) from exc
         with self._download_lock:
             self._download_proc = process
         deadline = time.monotonic() + MODEL_DOWNLOAD_TIMEOUT_SECONDS
@@ -255,7 +266,10 @@ class IsolationWorker(QThread):
             ) from exc
         finally:
             if process.poll() is None:
-                process.kill()
+                try:
+                    process.kill()
+                except OSError:
+                    logger.debug("Downloader already exited before kill()")
             try:
                 process.communicate(timeout=2)
             except subprocess.TimeoutExpired:
