@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from .devices import is_linux, list_inputs, list_outputs
 from .engine import EnrollmentWorker, IsolationWorker, data_directory, profile_file
-from .model_store import local_model_directory, LocalModelError
+from .model_store import local_model_directory
 from .logging_setup import log_file
 from .style import QSS
 
@@ -362,8 +362,8 @@ class MainWindow(QMainWindow):
         model_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ml.addWidget(model_path)
         ml.addWidget(label(
-            "Файлы ONNX входят в установщик. Если они отсутствуют или повреждены, "
-            "обработка завершится с ошибкой без ожидания сети.", "small"
+            "При первом запуске файлы ONNX скачиваются сюда (не в кэш Hugging Face). "
+            "Если загрузка не удалась, можно скопировать файлы вручную и повторить запуск.", "small"
         ))
         layout.addWidget(model)
         privacy, pl = card("Конфиденциальность")
@@ -586,17 +586,26 @@ class MainWindow(QMainWindow):
         self.refresh_button.setEnabled(False)
         self.auto_mode.setEnabled(False)
         self.status.setText("◌  Проверка локальной модели / подключение...")
-        self.notify("Модель загружается из каталога приложения (без интернета).")
+        self.notify("Проверяем локальные файлы модели; если их нет, загрузим с Hugging Face с тайм-аутом.")
         self.worker.start()
 
     def _processing_failed(self, message: str):
         logger.error("Processing initialization or runtime failed: %s", message)
         self._last_processing_error = message
-        if "model" in message.lower() or "модел" in message.lower():
-            self.status.setText("●  Ошибка локальной модели")
-        else:
-            self.status.setText("●  Ошибка обработки")
+        is_model = ("model" in message.lower() or "модел" in message.lower()
+                    or "onnx" in message.lower())
+        self.status.setText("●  Ошибка загрузки модели" if is_model
+                            else "●  Ошибка обработки")
         self.notify("Ошибка обработки: " + message, error=True)
+        if is_model and not self._quit_requested:
+            QMessageBox.warning(
+                self, "Не удалось загрузить модель VoxLock",
+                message + "\n\n"
+                "Для ручной установки нужны файлы:\n"
+                "enroll.onnx\nchunk_int8.onnx\nconfig.yaml\n\n"
+                "Каталог для сохранения:\n" + str(local_model_directory()) +
+                "\n\nПосле копирования файлов нажмите «Начать обработку» снова."
+            )
 
     def _processing_ready(self, source: str):
         if self.worker is None or self.worker.cancelled.is_set():
