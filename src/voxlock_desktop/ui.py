@@ -362,6 +362,9 @@ class MainWindow(QMainWindow):
         model_path = label(str(local_model_directory()), "muted")
         model_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ml.addWidget(model_path)
+        model_open = button("Открыть папку модели")
+        model_open.clicked.connect(lambda: self.open_directory(local_model_directory()))
+        ml.addWidget(model_open)
         ml.addWidget(label(
             "При первом запуске файлы ONNX скачиваются сюда (не в кэш Hugging Face). "
             "Если загрузка не удалась, можно скопировать файлы вручную и повторить запуск.", "small"
