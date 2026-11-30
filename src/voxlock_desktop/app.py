@@ -72,7 +72,17 @@ def main() -> None:
         app.setQuitOnLastWindowClosed(False)
         single = SingleInstance()
         try:
-            if not single.acquire():
+            try:
+                acquired = single.acquire()
+            except (OSError, RuntimeError) as exc:
+                logger.exception("Could not verify VoxLock single-instance ownership")
+                QMessageBox.critical(
+                    None, "VoxLock Desktop — Startup Error",
+                    f"VoxLock cannot verify that another instance is not running.\n\n"
+                    f"{exc}\n\nThe application will not start a duplicate instance."
+                )
+                return
+            if not acquired:
                 logger.info("Second GUI instance blocked; activating existing window")
                 single.activate_existing()
                 return
