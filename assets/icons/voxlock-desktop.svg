@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>VoxLock Desktop</title>
+  <rect x="12" y="12" width="232" height="232" rx="60" fill="#141f2b"/>
+  <rect x="104" y="51" width="48" height="105" rx="24" fill="#2fdaa0"/>
+  <path d="M75 112v17a53 53 0 0 0 106 0v-17" fill="none" stroke="#92ffdc" stroke-width="12" stroke-linecap="round"/>
+  <path d="M128 183v25M94 214h68" fill="none" stroke="#92ffdc" stroke-width="12" stroke-linecap="round"/>
+  <path d="M48 91v64M208 91v64" fill="none" stroke="#3b6878" stroke-width="6" stroke-linecap="round"/>
+</svg>
