@@ -95,3 +95,23 @@ def test_all_ui_copy_is_english():
     ]
     window.deleteLater()
     app.processEvents()
+
+
+def test_model_download_error_uses_english_and_shows_manual_path(monkeypatch, tmp_path):
+    from voxlock_desktop import ui
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    messages = []
+    monkeypatch.setattr(ui.QMessageBox, "warning", lambda *args: messages.append(args))
+    monkeypatch.setattr(ui, "local_model_directory", lambda: tmp_path)
+    window._processing_failed("Model download timed out")
+    assert "Model Download Failed" in window.status.text()
+    assert messages
+    title, details = messages[-1][1:3]
+    assert title == "Could Not Load VoxLock Model"
+    assert "Required files for manual installation" in details
+    assert "Save the files in" in details
+    assert str(tmp_path) in details
+    assert "Start Isolation" in details
+    window.deleteLater()
+    app.processEvents()
