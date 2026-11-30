@@ -17,7 +17,10 @@ from PySide6.QtWidgets import (
 from .devices import is_linux, list_inputs, list_outputs
 from .engine import EnrollmentWorker, IsolationWorker, data_directory, profile_file
 from .model_store import local_model_directory
-from .logging_setup import log_file
+from .logging_setup import (
+    LOGGING_SETTING_KEY, configure_logging, delete_saved_logs,
+    is_diagnostic_logging_enabled, log_file,
+)
 from .style import QSS
 
 logger = logging.getLogger(__name__)
@@ -99,9 +102,10 @@ class LevelGraph(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, enable_tray: bool = True):
+    def __init__(self, enable_tray: bool = True, debug_logging: bool = False):
         super().__init__()
         self.settings = QSettings("VoxLock", "VoxLockDesktop")
+        self.debug_logging = debug_logging
         self.worker: IsolationWorker | None = None
         self.recorder: EnrollmentWorker | None = None
         self.preview_paths: tuple[str, str] | None = None
@@ -370,6 +374,28 @@ class MainWindow(QMainWindow):
             "If the download fails, copy the files here manually and try again.", "small"
         ))
         layout.addWidget(model)
+        diagnostics, gl = card("Diagnostics")
+        self.logging_checkbox = QCheckBox("Enable diagnostic file logging")
+        self.logging_checkbox.setChecked(is_diagnostic_logging_enabled())
+        self.logging_checkbox.toggled.connect(self._set_diagnostic_logging)
+        gl.addWidget(self.logging_checkbox)
+        gl.addWidget(label(
+            "When disabled, VoxLock stops creating and updating diagnostic logs. "
+            "Errors will still appear in the application. Enable logging to investigate problems.", "small"
+        ))
+        self.log_location = label(str(log_file()), "muted")
+        self.log_location.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        gl.addWidget(self.log_location)
+        self.clear_logs_button = button("Delete Saved Logs")
+        self.clear_logs_button.setEnabled(not self.logging_checkbox.isChecked())
+        self.clear_logs_button.clicked.connect(self._clear_saved_logs)
+        gl.addWidget(self.clear_logs_button)
+        self.log_feedback = label(
+            "Turn logging off to delete existing logs." if self.logging_checkbox.isChecked()
+            else "Logging is off. You may delete previous logs.", "small"
+        )
+        gl.addWidget(self.log_feedback)
+        layout.addWidget(diagnostics)
         privacy, pl = card("Privacy")
         pl.addWidget(label(
             "ONNX model files are stored in the application's local model folder. "
@@ -403,6 +429,27 @@ class MainWindow(QMainWindow):
         layout.addWidget(info)
         layout.addStretch()
         return page
+
+    def _set_diagnostic_logging(self, enabled: bool):
+        self.settings.setValue(LOGGING_SETTING_KEY, enabled)
+        self.settings.sync()
+        configure_logging(debug=self.debug_logging, enabled=enabled)
+        self.clear_logs_button.setEnabled(not enabled)
+        self.log_feedback.setText(
+            "Diagnostic logging enabled. Disable it before deleting logs."
+            if enabled else
+            "Diagnostic logging disabled. Existing files are retained until deleted."
+        )
+
+    def _clear_saved_logs(self):
+        try:
+            count, total_bytes = delete_saved_logs()
+        except (OSError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Unable to Delete Logs", str(exc))
+            return
+        self.log_feedback.setText(
+            f"Deleted {count} log file(s), freeing {total_bytes:,} bytes."
+        )
 
     def navigate(self, index: int):
         self.pages.setCurrentIndex(index)
