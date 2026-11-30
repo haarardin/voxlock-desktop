@@ -54,3 +54,26 @@ def test_persistent_logging(tmp_path, monkeypatch):
     for handler in logging.getLogger("voxlock_desktop").handlers[:]:
         logging.getLogger("voxlock_desktop").removeHandler(handler)
         handler.close()
+
+
+def test_windowed_executable_logging_without_stdout_or_stderr(tmp_path, monkeypatch):
+    """PyInstaller --windowed can set both standard streams to None on Windows."""
+    from voxlock_desktop import logging_setup
+
+    monkeypatch.setattr(logging_setup, "log_file", lambda: tmp_path / "win-gui.log")
+    root = logging.getLogger("voxlock_desktop")
+    try:
+        # Restore the process-wide streams before assertions / test reporting.
+        with monkeypatch.context() as mp:
+            mp.setattr(logging_setup.sys, "stderr", None)
+            mp.setattr(logging_setup.sys, "stdout", None)
+            path = logging_setup.configure_logging(debug=True)
+            root.info("windowed downloader started")
+            for handler in root.handlers:
+                handler.flush()
+        assert path.is_file()
+        assert "windowed downloader started" in path.read_text(encoding="utf-8")
+    finally:
+        for handler in root.handlers[:]:
+            root.removeHandler(handler)
+            handler.close()
