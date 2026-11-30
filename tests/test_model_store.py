@@ -1,4 +1,4 @@
-"""Verify repository-supplied models and packaged offline model resolution."""
+"""Offline/local model storage and deterministic network failure tests."""
 from __future__ import annotations
 
 import hashlib
@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from voxlock_desktop import engine, model_store
+from voxlock_desktop import engine, model_download, model_store
 
 
 def _model_files(directory: Path):
@@ -34,25 +34,40 @@ def _make_manifest(directory: Path):
     )
 
 
-def test_local_model_path_is_next_to_frozen_exe(tmp_path, monkeypatch):
+def test_local_model_path_is_next_to_windows_frozen_exe(tmp_path, monkeypatch):
     executable = tmp_path / "VoxLockDesktop.exe"
+    monkeypatch.delenv("VOXLOCK_MODEL_DIR", raising=False)
     monkeypatch.setattr(model_store.sys, "frozen", True, raising=False)
     monkeypatch.setattr(model_store.sys, "executable", str(executable))
+    monkeypatch.setattr(model_store.platform, "system", lambda: "Windows")
     assert model_store.local_model_directory() == tmp_path / "models" / "voxlock-v2-int8"
 
 
-def test_model_requires_manifest_and_files(tmp_path):
-    with pytest.raises(model_store.LocalModelError, match="not installed"):
+def test_linux_deb_uses_writable_user_data_not_opt(tmp_path, monkeypatch):
+    monkeypatch.delenv("VOXLOCK_MODEL_DIR", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(model_store.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(model_store.sys, "executable", "/opt/voxlock-desktop/VoxLockDesktop")
+    monkeypatch.setattr(model_store.platform, "system", lambda: "Linux")
+    assert model_store.local_model_directory() == tmp_path / "voxlock-desktop" / "models" / "voxlock-v2-int8"
+
+
+def test_manual_files_work_without_manifest(tmp_path):
+    with pytest.raises(model_store.LocalModelError, match="Save"):
         model_store.require_local_model(tmp_path)
     _model_files(tmp_path)
-    _make_manifest(tmp_path)
     assert model_store.require_local_model(tmp_path) == tmp_path
+
+
+def test_manifest_detects_truncated_file(tmp_path):
+    _model_files(tmp_path)
+    _make_manifest(tmp_path)
     (tmp_path / "chunk_int8.onnx").write_bytes(b"changed")
     with pytest.raises(model_store.LocalModelError, match="incomplete"):
         model_store.require_local_model(tmp_path)
 
 
-def test_model_rejects_modified_file_of_same_size(tmp_path):
+def test_manifest_rejects_modified_file_of_same_size(tmp_path):
     _model_files(tmp_path)
     _make_manifest(tmp_path)
     before = (tmp_path / "enroll.onnx").read_bytes()
@@ -72,46 +87,73 @@ def test_model_rejects_unknown_revision(tmp_path):
         model_store.require_local_model(tmp_path)
 
 
-def test_stage_model_script_stages_only_local_files(tmp_path):
-    _model_files(tmp_path / "source")
-    destination = tmp_path / "destination"
-    root = Path(__file__).resolve().parents[1]
-    result = subprocess.run(
-        [sys.executable, str(root / "packaging" / "stage_model.py"),
-         "--source", str(tmp_path / "source"),
-         "--dest", str(destination)],
-        capture_output=True, text=True, timeout=15,
-    )
-    assert result.returncode == 0, result.stderr
-    assert model_store.require_local_model(destination) == destination
+def test_existing_manual_model_skips_network(tmp_path, monkeypatch):
+    _model_files(tmp_path)
+    monkeypatch.setattr(model_download, "_download_one", lambda *args: pytest.fail("No download expected"))
+    assert model_download.download_model(tmp_path) == tmp_path
 
 
-def test_stage_model_explains_missing_weights(tmp_path):
-    source = tmp_path / "source"
-    source.mkdir()
-    root = Path(__file__).resolve().parents[1]
-    result = subprocess.run(
-        [sys.executable, str(root / "packaging" / "stage_model.py"),
-         "--source", str(source),
-         "--dest", str(tmp_path / "target")],
-        capture_output=True, text=True, timeout=15,
-    )
-    assert result.returncode != 0
-    assert "Missing required local model file" in result.stderr
+def test_model_downloader_writes_manifest(tmp_path, monkeypatch):
+    def fake_download(directory, name, remote):
+        path = tmp_path / name
+        data = (name.encode() * 500)
+        path.write_bytes(data)
+        return hashlib.sha256(data).hexdigest(), len(data)
+    monkeypatch.setattr(model_download, "_download_one", fake_download)
+    result = model_download.download_model(tmp_path)
+    assert result == tmp_path
+    assert (tmp_path / "manifest.json").is_file()
+    assert model_store.require_local_model(tmp_path) == tmp_path
 
 
-def test_model_missing_does_not_invoke_hf_or_open_microphone(monkeypatch, tmp_path):
-    def missing_model(**kwargs):
-        raise model_store.LocalModelError("Offline model is not installed")
-    monkeypatch.setattr(engine, "require_local_model", missing_model)
-    monkeypatch.setattr(engine, "make_session",
-                        lambda *args, **kwargs: pytest.fail("Audio capture must not start"))
-    # The worker must fail promptly before the VoxLock import/init code.
+def test_download_error_is_not_swallowed_and_has_local_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "local_model_directory", lambda: tmp_path)
+    def missing(directory, cancelled=None):
+        raise model_store.LocalModelError("no model")
+    monkeypatch.setattr(engine, "require_local_model", missing)
+
+    class FailedProcess:
+        returncode = 1
+        def __init__(self, argv, **kwargs):
+            self.argv = argv
+        def communicate(self, timeout=None):
+            return "HTTP 403 blocked by network", None
+        def poll(self):
+            return 1
+    monkeypatch.setattr(engine.subprocess, "Popen", FailedProcess)
     worker = engine.IsolationWorker("test_microphone", None, "profile.wav")
-    errors = []
-    worker.error.connect(errors.append)
-    start = time.monotonic()
-    worker.run()
-    assert time.monotonic() - start < 1.0
-    assert errors and "Offline model is not installed" in errors[0]
-    assert worker.cancelled.is_set()
+    with pytest.raises(model_store.LocalModelError, match="HTTP 403") as exc:
+        worker._ensure_model()
+    assert str(tmp_path) in str(exc.value)
+    assert "enroll.onnx" in str(exc.value)
+
+
+def test_model_download_deadline_kills_stalled_child(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "local_model_directory", lambda: tmp_path)
+    monkeypatch.setattr(engine, "require_local_model",
+                        lambda directory, cancelled=None: (_ for _ in ()).throw(
+                            model_store.LocalModelError("missing")))
+    monkeypatch.setattr(engine, "MODEL_DOWNLOAD_TIMEOUT_SECONDS", 0.02)
+
+    processes = []
+    class HungProcess:
+        def __init__(self, argv, **kwargs):
+            self.returncode = None
+            self.killed = False
+            processes.append(self)
+        def communicate(self, timeout=None):
+            if self.killed:
+                return "", None
+            time.sleep(min(timeout or .01, .02))
+            raise subprocess.TimeoutExpired(cmd="download", timeout=timeout)
+        def poll(self):
+            return self.returncode
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+    monkeypatch.setattr(engine.subprocess, "Popen", HungProcess)
+    worker = engine.IsolationWorker("test_microphone", None, None)
+    with pytest.raises(model_store.LocalModelError, match="timed out") as exc:
+        worker._ensure_model()
+    assert str(tmp_path) in str(exc.value)
+    assert processes and processes[0].killed
