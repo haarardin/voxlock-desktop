@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from .devices import is_linux, list_inputs, list_outputs
 from .engine import EnrollmentWorker, IsolationWorker, data_directory, profile_file
+from .model_store import local_model_directory, LocalModelError
 from .logging_setup import log_file
 from .style import QSS
 
@@ -105,6 +106,7 @@ class MainWindow(QMainWindow):
         self.recorder: EnrollmentWorker | None = None
         self.preview_paths: tuple[str, str] | None = None
         self._quit_requested = False
+        self._last_processing_error = None
         self.enable_tray = enable_tray
         self.setWindowTitle("VoxLock Desktop")
         self.resize(1320, 900)
@@ -355,10 +357,19 @@ class MainWindow(QMainWindow):
             "устанавливается приложением.", "muted"
         ))
         layout.addWidget(details)
+        model, ml = card("Локальная модель")
+        model_path = label(str(local_model_directory()), "muted")
+        model_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        ml.addWidget(model_path)
+        ml.addWidget(label(
+            "Файлы ONNX входят в установщик. Если они отсутствуют или повреждены, "
+            "обработка завершится с ошибкой без ожидания сети.", "small"
+        ))
+        layout.addWidget(model)
         privacy, pl = card("Конфиденциальность")
         pl.addWidget(label(
-            "Модель работает локально. При первом запуске VoxLock может скачать "
-            "модель ONNX из Hugging Face (~74 MB); микрофон в облако не отправляется. "
+            "ONNX-модель поставляется в папке приложения и всегда загружается локально. "
+            "Программа не скачивает веса из Hugging Face при запуске. "
             "Профиль и записи проверки хранятся локально.", "muted"
         ))
         open_btn = button("Открыть локальные данные")
@@ -559,12 +570,13 @@ class MainWindow(QMainWindow):
             return
         self.settings.setValue("input", microphone)
         self.settings.setValue("output", output or "")
+        self._last_processing_error = None
         self.worker = IsolationWorker(microphone, output, sample, parent=self)
         self.worker.ready.connect(self._processing_ready)
         self.worker.levels.connect(self._levels)
         self.worker.performance.connect(self.performance.setText)
         self.worker.preview_saved.connect(self._preview_saved)
-        self.worker.error.connect(lambda msg: self.notify("Ошибка обработки: " + msg, error=True))
+        self.worker.error.connect(self._processing_failed)
         self.worker.finished.connect(self._worker_finished)
         self.start_button.setText("■  Отменить запуск")
         self.start_button.setEnabled(True)
@@ -573,9 +585,18 @@ class MainWindow(QMainWindow):
         self.output_combo.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self.auto_mode.setEnabled(False)
-        self.status.setText("◌  Загрузка модели / подключение...")
-        self.notify("При первом запуске модель может скачиваться из интернета.")
+        self.status.setText("◌  Проверка локальной модели / подключение...")
+        self.notify("Модель загружается из каталога приложения (без интернета).")
         self.worker.start()
+
+    def _processing_failed(self, message: str):
+        logger.error("Processing initialization or runtime failed: %s", message)
+        self._last_processing_error = message
+        if "model" in message.lower() or "модел" in message.lower():
+            self.status.setText("●  Ошибка локальной модели")
+        else:
+            self.status.setText("●  Ошибка обработки")
+        self.notify("Ошибка обработки: " + message, error=True)
 
     def _processing_ready(self, source: str):
         if self.worker is None or self.worker.cancelled.is_set():
@@ -599,7 +620,8 @@ class MainWindow(QMainWindow):
             self.worker.stop()
 
     def _processing_stopped(self):
-        self.status.setText("●  Обработка выключена")
+        if self._last_processing_error is None:
+            self.status.setText("●  Обработка выключена")
         self.status.setObjectName("muted")
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
