@@ -231,6 +231,40 @@ excluded from the output selector. If no virtual output is found, install
 and activate VB-CABLE first. Device names differ by driver and Windows
 host API. VB-CABLE is not bundled or installed by VoxLock Desktop.
 
+## Windows audio devices and virtual machines
+
+VoxLock uses PortAudio's blocking input/output API. Windows **WDM-KS**
+does not implement its blocking-stream operations and may return
+`PaErrorCode -9999: Blocking API not supported yet`. These WDM-KS
+variants are now excluded from device selection. Prefer **Windows WASAPI**
+or **MME** variants of your physical microphone and VB-CABLE playback
+device. Device selection is separate from the model download process.
+
+If Windows is running in a virtual machine without a microphone, it is
+normal that voice enrollment and isolation cannot start. Configure
+microphone passthrough / redirection in the virtual machine, or run the
+application on a Windows machine with a microphone. The `CABLE Output`
+recording endpoint is **not** a substitute for a physical microphone:
+it captures audio sent to VB-CABLE, not your speech.
+
+## Diagnostics: switch logging on or off
+
+Open **Settings → Diagnostics** and uncheck **Enable diagnostic file
+logging** to stop future log writes immediately. The choice is saved
+between launches, including model-downloader subprocesses; application
+errors still appear in the UI when file logging is off.
+
+With logging off, click **Delete Saved Logs** to remove previous
+`voxlock-desktop.log` files and rotated backups, without touching voice
+profiles, model weights, or comparison recordings.
+
+Logging starts **enabled by default** for troubleshooting; you can turn it
+back on at any time. The rotating log is limited to 1 MB plus two backup
+files (about 3 MB total). Locations:
+
+- Windows: `%LOCALAPPDATA%\\VoxLockDesktop\\logs\\voxlock-desktop.log`
+- Linux: `~/.local/state/voxlock-desktop/logs/voxlock-desktop.log`
+
 ## Voice selection and privacy
 
 For the recommended enrolled mode, the app saves an 8-second voice sample
