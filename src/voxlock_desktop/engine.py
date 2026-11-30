@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import deque
 from pathlib import Path
+import logging
 import os
 import platform
 import threading
@@ -17,6 +18,8 @@ import soundfile as sf
 from PySide6.QtCore import QThread, Signal
 
 from .devices import BLOCK, SAMPLE_RATE, make_session
+
+logger = logging.getLogger(__name__)
 
 
 def data_directory() -> Path:
@@ -120,6 +123,8 @@ class EnrollmentWorker(QThread):
     def run(self):
         samples = []
         try:
+            logger.info("Enrollment starting: microphone=%s, duration=%ss",
+                        self.microphone, self.duration)
             self.session = make_session(self.microphone, create_output=False)
             self.session.open()
             for frame in range(int(self.duration * SAMPLE_RATE / BLOCK)):
@@ -139,14 +144,17 @@ class EnrollmentWorker(QThread):
             path = profile_file()
             write_private_wav(path, audio)
             self.progress.emit(100)
+            logger.info("Enrollment complete, voice sample saved: %s", path)
             self.success.emit(str(path))
         except Exception as exc:
             if not self.cancelled.is_set():
+                logger.exception("Enrollment failed")
                 self.failure.emit(str(exc))
         finally:
             if self.session:
                 self.session.close()
                 self.session = None
+            logger.info("Enrollment worker exited (cancelled=%s)", self.cancelled.is_set())
 
 
 class IsolationWorker(QThread):
@@ -199,6 +207,7 @@ class IsolationWorker(QThread):
         preview_left = 0
         try:
             # Slow model initialization and possible download stay off the GUI thread.
+            logger.info("Starting VoxLock ONNX model, precision=int8")
             import voxlock
 
             model = voxlock.VoxLock(precision="int8", threads=1)
@@ -213,6 +222,7 @@ class IsolationWorker(QThread):
                 stream = model.live()  # May pass through other voices while enrolling.
             self.session = make_session(self.microphone, self.output)
             self.session.open()
+            logger.info("Audio capture and virtual output initialized")
             if self.cancelled.is_set():
                 return
             self._writer = threading.Thread(
@@ -253,6 +263,7 @@ class IsolationWorker(QThread):
                     raise RuntimeError(self._writer_error)
         except Exception as exc:
             if not self.cancelled.is_set() or self._writer_error:
+                logger.exception("VoxLock processing stopped with an error")
                 self.error.emit(str(exc))
         finally:
             self.cancelled.set()
@@ -263,6 +274,7 @@ class IsolationWorker(QThread):
             if self.session:
                 self.session.close()
                 self.session = None
+            logger.info("Isolation worker exited, cancelled=%s", self.cancelled.is_set())
             self.stopped.emit()
 
     def _save_preview(self, raw: list[np.ndarray], clean: list[np.ndarray]):
