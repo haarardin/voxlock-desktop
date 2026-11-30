@@ -597,8 +597,7 @@ class MainWindow(QMainWindow):
     def _processing_failed(self, message: str):
         logger.error("Processing initialization or runtime failed: %s", message)
         self._last_processing_error = message
-        is_model = ("model" in message.lower() or "model" in message.lower()
-                    or "onnx" in message.lower())
+        is_model = ("model" in message.lower() or "onnx" in message.lower())
         self.status.setText("●  Model Download Failed" if is_model
                             else "●  Isolation Error")
         self.notify("Isolation Error: " + message, error=True)
