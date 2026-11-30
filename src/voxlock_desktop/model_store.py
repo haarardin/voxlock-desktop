@@ -1,7 +1,7 @@
 """Local-only model resolver for frozen installers and source checkouts.
 
 VoxLock Desktop never invokes VoxLock's implicit Hugging Face download:
-the release pipeline downloads pinned weights directly into the app's
+the installer pipeline stages repository-supplied weights into the app's
 models/ directory before the installer is built.
 """
 from __future__ import annotations
