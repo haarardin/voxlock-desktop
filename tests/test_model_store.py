@@ -157,3 +157,68 @@ def test_model_download_deadline_kills_stalled_child(tmp_path, monkeypatch):
         worker._ensure_model()
     assert str(tmp_path) in str(exc.value)
     assert processes and processes[0].killed
+
+
+def test_corrupt_on_disk_model_is_refetched_instead_of_resigned(tmp_path, monkeypatch):
+    _model_files(tmp_path)
+    _make_manifest(tmp_path)
+    original = (tmp_path / "enroll.onnx").read_bytes()
+    (tmp_path / "enroll.onnx").write_bytes(b"X" + original[1:])
+    requested = []
+
+    def fake_download(directory, name, remote):
+        requested.append(name)
+        data = original if name == "enroll.onnx" else b"replacement" * 150
+        (directory / name).write_bytes(data)
+        return hashlib.sha256(data).hexdigest(), len(data)
+
+    monkeypatch.setattr(model_download, "_download_one", fake_download)
+    result = model_download.download_model(tmp_path)
+    assert result == tmp_path
+    assert requested == ["enroll.onnx"]
+    assert (tmp_path / "enroll.onnx").read_bytes() == original
+    assert model_store.require_local_model(tmp_path) == tmp_path
+
+
+def test_failed_repair_keeps_previous_integrity_manifest(tmp_path, monkeypatch):
+    _model_files(tmp_path)
+    _make_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.json"
+    original_manifest = manifest_path.read_bytes()
+    (tmp_path / "chunk_int8.onnx").write_bytes(b"not-the-model")
+
+    def fail_download(*args):
+        raise TimeoutError("simulated network failure")
+
+    monkeypatch.setattr(model_download, "_download_one", fail_download)
+    with pytest.raises(TimeoutError, match="network failure"):
+        model_download.download_model(tmp_path)
+    assert manifest_path.read_bytes() == original_manifest
+
+
+def test_downloader_removes_partial_files_after_network_timeout(tmp_path, monkeypatch):
+    def timeout(*args, **kwargs):
+        raise TimeoutError("socket timed out")
+
+    monkeypatch.setattr(model_download, "urlopen", timeout)
+    with pytest.raises(TimeoutError, match="socket timed out"):
+        model_download._download_one(tmp_path, "enroll.onnx", "onnx/v2/enroll.onnx")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_downloader_spawn_failure_gives_manual_recovery_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "local_model_directory", lambda: tmp_path)
+    monkeypatch.setattr(engine, "require_local_model",
+                        lambda directory, cancelled=None: (_ for _ in ()).throw(
+                            model_store.LocalModelError("missing")))
+
+    def fail_spawn(*args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(engine.subprocess, "Popen", fail_spawn)
+    worker = engine.IsolationWorker("test_microphone", None, None)
+    with pytest.raises(model_store.LocalModelError, match="could not start") as exc:
+        worker._ensure_model()
+    assert "permission denied" in str(exc.value)
+    assert "enroll.onnx" in str(exc.value)
+    assert str(tmp_path) in str(exc.value)
