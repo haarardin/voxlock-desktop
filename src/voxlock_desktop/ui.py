@@ -578,6 +578,7 @@ class MainWindow(QMainWindow):
         self._startup_in_progress = True
         self.worker = IsolationWorker(microphone, output, sample, parent=self)
         self.worker.ready.connect(self._processing_ready)
+        self.worker.model_status.connect(self._model_loading_status)
         self.worker.levels.connect(self._levels)
         self.worker.performance.connect(self.performance.setText)
         self.worker.preview_saved.connect(self._preview_saved)
@@ -591,8 +592,13 @@ class MainWindow(QMainWindow):
         self.refresh_button.setEnabled(False)
         self.auto_mode.setEnabled(False)
         self.status.setText("◌  Checking local model / connecting...")
-        self.notify("Checking local model files. If missing, downloading from Hugging Face with a timeout.")
+        self.notify("Checking model files. Missing weights will download within 150 seconds; click Cancel Startup to stop.")
         self.worker.start()
+
+    def _model_loading_status(self, message: str):
+        if not self._quit_requested and self._startup_in_progress:
+            self.status.setText("◌  " + message)
+            self.notify(message)
 
     def _processing_failed(self, message: str):
         logger.error("Processing initialization or runtime failed: %s", message)
