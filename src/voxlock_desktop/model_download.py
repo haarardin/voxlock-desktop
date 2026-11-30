@@ -32,6 +32,18 @@ def report(message: str) -> None:
 SOCKET_TIMEOUT = 12.0
 MAX_BYTES = 256 * 1024 * 1024
 MAX_PER_FILE_SECONDS = 105.0
+STALE_PART_SECONDS = 600.0
+
+
+def _remove_stale_parts(directory: Path) -> None:
+    """Remove crash leftovers, never part files from an active short download."""
+    for remote_name in MODEL_FILES:
+        for part in directory.glob(f".{remote_name}.*.part"):
+            try:
+                if time.time() - part.stat().st_mtime > STALE_PART_SECONDS:
+                    part.unlink()
+            except OSError:
+                logger.debug("Could not remove stale model download: %s", part)
 
 
 def _download_one(directory: Path, name: str, remote: str) -> tuple[str, int]:
@@ -82,6 +94,7 @@ def download_model(directory: Path) -> Path:
         pass
 
     directory.mkdir(parents=True, exist_ok=True)
+    _remove_stale_parts(directory)
     manifest_path = directory / MANIFEST_FILE
 
     # A previous download can have left one corrupted weight alongside valid
