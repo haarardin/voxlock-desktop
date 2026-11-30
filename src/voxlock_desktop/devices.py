@@ -6,13 +6,19 @@ select its CABLE Input playback endpoint as the app output.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
+import os
 import platform
+import select
 import shutil
 import subprocess
+import time
 from threading import Lock
 
 import numpy as np
 import soxr
+
+logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
 BLOCK = 640  # 40 ms at VoxLock's 16 kHz
@@ -111,6 +117,26 @@ def _read_exact(pipe, count: int) -> bytes:
     return bytes(chunks)
 
 
+def _read_exact_timeout(pipe, count: int, timeout: float = 4.0) -> bytes:
+    """Read PCM without hanging forever if a PulseAudio source goes silent."""
+    fd = pipe.fileno()
+    result = bytearray()
+    deadline = time.monotonic() + timeout
+    while len(result) < count:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"No microphone audio received for {timeout:g}s")
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            raise TimeoutError(f"No microphone audio received for {timeout:g}s")
+        data = os.read(fd, count - len(result))
+        if not data:
+            raise RuntimeError("Audio capture subprocess closed its output")
+        result.extend(data)
+        deadline = time.monotonic() + timeout
+    return bytes(result)
+
+
 class LinuxSession:
     """16 kHz mono f32 PCM through parec/pacat and a private null sink."""
 
@@ -145,26 +171,36 @@ class LinuxSession:
                     f"source_name={SOURCE_NAME}",
                     "source_properties=device.description=VoxLock_Microphone",
                 ))
+                logger.info("Starting virtual playback sink: %s", SINK_NAME)
                 self.playback = subprocess.Popen(
                     ["pacat", "--playback", "--raw", "--format=float32le",
                      "--rate=16000", "--channels=1", "--latency-msec=50", f"--device={SINK_NAME}"],
                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE, bufsize=0,
                 )
+            logger.info("Starting microphone capture from %s", self.microphone)
             self.capture = subprocess.Popen(
                 ["parec", "--record", "--raw", "--format=float32le",
                  "--rate=16000", "--channels=1", "--latency-msec=50", f"--device={self.microphone}"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
             )
         except Exception:
+            logger.exception("Could not initialize Linux audio session")
             self.close()
             raise
 
     def read(self) -> np.ndarray:
         if self.capture is None or self.capture.stdout is None:
             raise RuntimeError("Microphone capture was not started.")
-        return np.frombuffer(_read_exact(self.capture.stdout, BLOCK * 4),
-                             dtype="<f4").copy()
+        try:
+            pcm = _read_exact_timeout(self.capture.stdout, BLOCK * 4)
+        except (RuntimeError, TimeoutError) as exc:
+            code = self.capture.poll()
+            if code is not None and self.capture.stderr is not None:
+                details = self.capture.stderr.read(4096).decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"parec exited with code {code}: {details}") from exc
+            raise RuntimeError(f"Cannot receive audio from {self.microphone}: {exc}") from exc
+        return np.frombuffer(pcm, dtype="<f4").copy()
 
     def write(self, pcm: np.ndarray) -> None:
         if self.playback is None or self.playback.stdin is None:
