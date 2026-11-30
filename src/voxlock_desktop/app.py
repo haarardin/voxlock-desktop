@@ -10,7 +10,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from .logging_setup import configure_logging
-from .model_store import require_local_model
+from .model_store import local_model_directory, require_local_model
 from .ui import MainWindow
 
 logger = logging.getLogger(__name__)
@@ -24,11 +24,25 @@ def main() -> None:
     parser.add_argument("--smoke-test", action="store_true",
                         help="Create and close the window automatically (packaging check)")
     parser.add_argument("--smoke-model", action="store_true",
-                        help="Validate and load bundled ONNX models without starting the GUI")
+                        help="Validate and load existing ONNX models without starting the GUI")
+    parser.add_argument("--download-model", action="store_true",
+                        help="Download pinned model to app-local folder without starting GUI")
+    parser.add_argument("--model-dir", default=None,
+                        help="Override destination directory for --download-model")
     args, qt_args = parser.parse_known_args()
 
     configure_logging(debug=args.debug)
     logger.info("Starting application; Qt options: %s", qt_args)
+    if args.download_model:
+        try:
+            from pathlib import Path
+            from .model_download import download_model
+            path = download_model(Path(args.model_dir) if args.model_dir else local_model_directory())
+            logger.info("App-local VoxLock model is ready: %s", path)
+            return
+        except Exception:
+            logger.exception("Model download failed")
+            raise
     if args.smoke_model:
         try:
             model_dir = require_local_model()
