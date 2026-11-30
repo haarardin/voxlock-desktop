@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.0.1"
 #endif
 #ifndef BundleDir
   #error "Pass /DBundleDir=<absolute path to dist\VoxLockDesktop>"
