@@ -163,6 +163,7 @@ class EnrollmentWorker(QThread):
 
 
 class IsolationWorker(QThread):
+    model_status = Signal(str)
     ready = Signal(str)
     levels = Signal(float, float)
     performance = Signal(str)
@@ -200,6 +201,7 @@ class IsolationWorker(QThread):
 
     def _ensure_model(self) -> Path:
         model_dir = local_model_directory()
+        self.model_status.emit("Checking local model files...")
         try:
             return require_local_model(model_dir, cancelled=self.cancelled)
         except ModelCheckCancelled:
@@ -216,6 +218,10 @@ class IsolationWorker(QThread):
                   "--download-model", "--model-dir", str(model_dir)]
         )
         logger.info("Starting bounded local model download to %s", model_dir)
+        self.model_status.emit(
+            f"Downloading the VoxLock model (up to {MODEL_DOWNLOAD_TIMEOUT_SECONDS:.0f}s). "
+            "You can cancel at any time."
+        )
         try:
             process = subprocess.Popen(
                 argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -258,7 +264,9 @@ class IsolationWorker(QThread):
                     f"Model download failed (exit {process.returncode}). "
                     f"{detail or output.strip() or 'Network unavailable or server rejected the request.'}"
                 )
-            return require_local_model(model_dir, cancelled=self.cancelled)
+            verified = require_local_model(model_dir, cancelled=self.cancelled)
+            self.model_status.emit("Model download completed. Loading neural network...")
+            return verified
         except (RuntimeError, OSError, TimeoutError) as exc:
             raise LocalModelError(
                 f"{exc}\nSave enroll.onnx, chunk_int8.onnx and config.yaml manually in:\n"
