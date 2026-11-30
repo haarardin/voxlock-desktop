@@ -77,3 +77,64 @@ def test_windowed_executable_logging_without_stdout_or_stderr(tmp_path, monkeypa
         for handler in root.handlers[:]:
             root.removeHandler(handler)
             handler.close()
+
+
+def test_disabled_logging_creates_no_file_and_can_delete_old_logs(tmp_path, monkeypatch):
+    from voxlock_desktop import logging_setup
+
+    path = tmp_path / "logs" / "voxlock-desktop.log"
+    monkeypatch.setattr(logging_setup, "log_file", lambda: path)
+    root = logging.getLogger("voxlock_desktop")
+    child = logging.getLogger("voxlock_desktop.engine")
+    try:
+        logging_setup.configure_logging(enabled=False)
+        child.error("Do not write this message")
+        assert not path.exists()
+        assert not path.parent.exists()
+
+        logging_setup.configure_logging(enabled=True)
+        child.info("Last diagnostic entry")
+        for handler in root.handlers:
+            handler.flush()
+        assert path.exists()
+        assert b"Last diagnostic entry" in path.read_bytes()
+
+        logging_setup.configure_logging(enabled=False)
+        before = path.read_bytes()
+        child.error("Must not append after switch off")
+        assert path.read_bytes() == before
+
+        unrelated = path.parent / "voice_profile.wav"
+        unrelated.write_bytes(b"keep")
+        backup = path.with_name(path.name + ".1")
+        backup.write_text("old archived logs", encoding="utf-8")
+        count, saved_bytes = logging_setup.delete_saved_logs()
+        assert count == 2
+        assert saved_bytes >= len(before)
+        assert not path.exists()
+        assert not backup.exists()
+        assert unrelated.read_bytes() == b"keep"
+    finally:
+        logging_setup.configure_logging(enabled=False)
+
+
+def test_log_preference_survives_settings_reload():
+    from PySide6.QtCore import QSettings
+    from voxlock_desktop.logging_setup import LOGGING_SETTING_KEY, is_diagnostic_logging_enabled
+
+    settings = QSettings("VoxLock", "VoxLockDesktop")
+    was_set = settings.contains(LOGGING_SETTING_KEY)
+    old = settings.value(LOGGING_SETTING_KEY)
+    try:
+        settings.setValue(LOGGING_SETTING_KEY, False)
+        settings.sync()
+        assert is_diagnostic_logging_enabled() is False
+        settings.setValue(LOGGING_SETTING_KEY, True)
+        settings.sync()
+        assert is_diagnostic_logging_enabled() is True
+    finally:
+        if was_set:
+            settings.setValue(LOGGING_SETTING_KEY, old)
+        else:
+            settings.remove(LOGGING_SETTING_KEY)
+        settings.sync()
