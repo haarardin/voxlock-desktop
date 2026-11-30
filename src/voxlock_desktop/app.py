@@ -10,6 +10,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from .logging_setup import configure_logging
+from .model_store import require_local_model
 from .ui import MainWindow
 
 logger = logging.getLogger(__name__)
@@ -22,10 +23,22 @@ def main() -> None:
                         help="Disable the system tray while diagnosing UI issues")
     parser.add_argument("--smoke-test", action="store_true",
                         help="Create and close the window automatically (packaging check)")
+    parser.add_argument("--smoke-model", action="store_true",
+                        help="Validate and load bundled ONNX models without starting the GUI")
     args, qt_args = parser.parse_known_args()
 
     configure_logging(debug=args.debug)
     logger.info("Starting application; Qt options: %s", qt_args)
+    if args.smoke_model:
+        try:
+            model_dir = require_local_model()
+            import voxlock
+            voxlock.VoxLock(model_dir=str(model_dir), precision="int8", threads=1)
+            logger.info("Offline ONNX model loaded successfully: %s", model_dir)
+            return
+        except Exception:
+            logger.exception("Offline ONNX model startup failed")
+            raise
 
     try:
         app = QApplication([sys.argv[0], *qt_args])
