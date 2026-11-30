@@ -20,6 +20,8 @@ def main() -> None:
     parser.add_argument("--debug", action="store_true", help="Enable detailed logs")
     parser.add_argument("--no-tray", action="store_true",
                         help="Disable the system tray while diagnosing UI issues")
+    parser.add_argument("--smoke-test", action="store_true",
+                        help="Create and close the window automatically (packaging check)")
     args, qt_args = parser.parse_known_args()
 
     configure_logging(debug=args.debug)
@@ -30,7 +32,7 @@ def main() -> None:
         app.setApplicationName("VoxLock Desktop")
         app.setOrganizationName("VoxLock")
         app.setQuitOnLastWindowClosed(False)
-        window = MainWindow(enable_tray=not args.no_tray)
+        window = MainWindow(enable_tray=not (args.no_tray or args.smoke_test))
         window.show()
         logger.info("Window shown (visible=%s, tray_enabled=%s)",
                     window.isVisible(), not args.no_tray)
@@ -42,6 +44,8 @@ def main() -> None:
         timer.timeout.connect(lambda: None)
         timer.start(200)
         app._sigint_pump = timer
+        if args.smoke_test:
+            QTimer.singleShot(600, window.quit_app)
         sys.exit(app.exec())
     except Exception:
         logger.exception("Fatal error during application startup")
