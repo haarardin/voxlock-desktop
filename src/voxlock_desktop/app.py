@@ -7,10 +7,11 @@ import signal
 import sys
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .logging_setup import configure_logging
 from .model_store import local_model_directory, require_local_model
+from .single_instance import SingleInstance
 from .ui import MainWindow
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,8 @@ def main() -> None:
                         help="Validate and load existing ONNX models without starting the GUI")
     parser.add_argument("--download-model", action="store_true",
                         help="Download pinned model to app-local folder without starting GUI")
+    parser.add_argument("--smoke-duration-ms", type=int, default=600,
+                        help="Window lifetime in --smoke-test mode (CI only)")
     parser.add_argument("--model-dir", default=None,
                         help="Override destination directory for --download-model")
     args, qt_args = parser.parse_known_args()
@@ -67,21 +70,33 @@ def main() -> None:
         app.setApplicationName("VoxLock Desktop")
         app.setOrganizationName("VoxLock")
         app.setQuitOnLastWindowClosed(False)
-        window = MainWindow(enable_tray=not (args.no_tray or args.smoke_test))
-        window.show()
-        logger.info("Window shown (visible=%s, tray_enabled=%s)",
-                    window.isVisible(), not args.no_tray)
-        app.aboutToQuit.connect(lambda: logger.info("Qt event loop exiting"))
+        single = SingleInstance()
+        try:
+            if not single.acquire():
+                logger.info("Second GUI instance blocked; activating existing window")
+                single.activate_existing()
+                return
+            # Keep the lock alive through the entire native Qt event loop;
+            # it must not be a temporary object or disappear during startup.
+            app._single_instance = single
+            window = MainWindow(enable_tray=not (args.no_tray or args.smoke_test))
+            single.listen(window._show_from_tray)
+            window.show()
+            logger.info("Window shown (visible=%s, tray_enabled=%s)",
+                        window.isVisible(), not args.no_tray)
+            app.aboutToQuit.connect(lambda: logger.info("Qt event loop exiting"))
 
-        # Pump Python signal delivery while Qt waits in the native event loop.
-        signal.signal(signal.SIGINT, lambda signum, frame: window.quit_app())
-        timer = QTimer(app)
-        timer.timeout.connect(lambda: None)
-        timer.start(200)
-        app._sigint_pump = timer
-        if args.smoke_test:
-            QTimer.singleShot(600, window.quit_app)
-        sys.exit(app.exec())
+            # Pump Python signal delivery while Qt waits in the native event loop.
+            signal.signal(signal.SIGINT, lambda signum, frame: window.quit_app())
+            timer = QTimer(app)
+            timer.timeout.connect(lambda: None)
+            timer.start(200)
+            app._sigint_pump = timer
+            if args.smoke_test:
+                QTimer.singleShot(max(100, args.smoke_duration_ms), window.quit_app)
+            sys.exit(app.exec())
+        finally:
+            single.release()
     except Exception:
         logger.exception("Fatal error during application startup")
         raise
