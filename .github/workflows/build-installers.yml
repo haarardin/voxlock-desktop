@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Keep one relevant installer build per branch, avoiding stale artifacts.
+concurrency:
+  group: desktop-installers-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   debian-package:
     name: Debian 13 compatible amd64 DEB
