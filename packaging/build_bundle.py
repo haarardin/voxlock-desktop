@@ -26,7 +26,8 @@ def main():
         "--hidden-import", "voxlock",
         "--hidden-import", "voxlock.core",
         "--hidden-import", "onnxruntime",
-        "--hidden-import", "huggingface_hub",
+        # No model downloads are supported at runtime. Reject accidental HF paths.
+        "--exclude-module", "huggingface_hub",
         "--hidden-import", "sounddevice",
         # PySide6 is a meta-package; this GUI does not use embedded browsers.
         "--exclude-module", "PySide6.QtWebEngineWidgets",
