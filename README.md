@@ -9,48 +9,36 @@ capture and speaker isolation have been tested on Debian 13 by the project
 owner. Linux package installation and Windows hardware/audio are pending
 manual checks; workflow smoke tests only verify executable startup.
 
-## Bundled offline model (PR #2)
+## On-demand app-local model (PR #2)
 
-This branch uses **only application-local ONNX models**, never the Hugging
-Face cache. Add the three pinned files to the repository (they have deliberately
-not yet been committed):
+This branch uses a **small installer**, with no model weights in Git or CI.
+When you first click **Start processing**, VoxLock Desktop looks for the pinned
+INT8 ONNX files in its app-local model folder. If they are absent or damaged,
+it downloads them directly from Hugging Face into that folder (not the global
+Hugging Face cache). The download runs in a separate process with a **150-second
+hard deadline** and can be cancelled by stopping or exiting the app.
 
-```text
-models/voxlock-v2-int8/
-├── enroll.onnx
-├── chunk_int8.onnx
-├── config.yaml
-└── README.md
-```
+On network error or timeout, a dialog shows the failure and the **exact manual
+destination path**, and the UI remains usable. You can manually download
+`enroll.onnx`, `chunk_int8.onnx` and `config.yaml` into that folder,
+then press **Start processing** again. A SHA-256 manifest is created for
+automatic downloads; it is optional for manually copied files. If you replace
+model files, also remove a stale `manifest.json`.
 
-See [models/voxlock-v2-int8/README.md](models/voxlock-v2-int8/README.md)
-for pinned source URLs and the commands for adding the files to the PR.
+See [exact model download URLs and troubleshooting](models/voxlock-v2-int8/README.md).
 
-Once the files are present, run the following from the repository root
-with the app installed in a Python environment:
+Model folders:
 
-```bash
-python packaging/stage_model.py
-voxlock-desktop
-```
+- Windows installed EXE: `%LOCALAPPDATA%\\Programs\\VoxLock Desktop\\models\\voxlock-v2-int8\\`
+- Debian installed DEB: `~/.local/share/voxlock-desktop/models/voxlock-v2-int8/`
+- Source checkout: `<repo>/models/voxlock-v2-int8/`
 
-`stage_model.py` generates `manifest.json` with SHA-256 checksums. The
-desktop app requires it for file-integrity validation and loads weights via
-`voxlock.VoxLock(model_dir=..., precision="int8")`. When the model is missing
-or damaged, it shows an error promptly rather than accessing the network.
-The application stays responsive and can be exited.
+**Linux note:** APT installs executables under root-owned `/opt/`; downloaded
+weights therefore use the writable per-user application data folder. Set
+`VOXLOCK_MODEL_DIR` to an absolute writable path to override this behavior.
 
-**Builds:** The Linux/Windows installer CI copies the user-supplied weights
-into each application's own `models/voxlock-v2-int8/` directory, verifies
-them, and tests ONNX model initialization without contacting Hugging Face.
-The installer build intentionally fails until the three assets are added.
-
-After installation, the path is:
-- Linux DEB: `/opt/voxlock-desktop/models/voxlock-v2-int8/`
-- Windows EXE: `%LOCALAPPDATA%\\Programs\\VoxLock Desktop\\models\\voxlock-v2-int8\\`
-
-The previously published **v0.0.1 Release does not include these changes**;
-build from this PR branch to test the bundled offline model.
+**Important:** this feature is in PR #2. The already published **v0.0.1
+Release is unchanged** and still uses Hugging Face's cache.
 
 ## GitHub Release v0.0.1
 
@@ -108,8 +96,9 @@ GitHub Actions run. The app creates Start Menu shortcuts and offers a
 desktop shortcut, and it can be uninstalled through Windows Settings.
 User voice profiles remain after uninstall.
 
-The existing v0.0.1 Release downloads model weights on first use. This
-feature branch packages them directly inside the installers instead.
+The existing v0.0.1 Release downloads model weights into the Hugging Face
+cache. This feature branch uses a cancellable download to the app-local folder
+instead, without bundling large weights in the installer.
 
 ### Build installers locally
 
@@ -155,9 +144,9 @@ python -m pip install -e .
 voxlock-desktop --debug --no-tray
 ~~~
 
-For this branch, add the three files to `models/voxlock-v2-int8/` and
-run `python packaging/stage_model.py` from the repository root.
-Model inference then works without Internet or the Hugging Face cache.
+For this branch, the app downloads missing models on first processing start,
+or accepts manual weights in `models/voxlock-v2-int8/`. No staging command,
+Hugging Face global cache, or ONNX files committed to Git are necessary.
 
 1. Select your real microphone and record an **8-second voice profile**.
 2. Click **Start processing**; wait for the enabled status.
@@ -250,8 +239,8 @@ unfiltered speech through during voice selection and may choose another
 person. Avoid this mode if suppressing background voices from the first
 second is important.
 
-The ONNX weights are packaged in the application and never downloaded at
-runtime. Processing is local. The microphone is not uploaded. The voice profile and
+ONNX weights are downloaded on demand into the application's local model
+folder and used locally. Microphone audio is never uploaded. The microphone is not uploaded. The voice profile and
 five-second comparisons are saved only on request under:
 
 - Linux: ~/.local/share/voxlock-desktop (or XDG_DATA_HOME/voxlock-desktop)
