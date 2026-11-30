@@ -129,3 +129,23 @@ def test_download_status_is_visible_only_during_startup():
     assert "Unexpected stale status" not in window.status.text()
     window.deleteLater()
     app.processEvents()
+
+
+def test_close_after_model_failure_quits_instead_of_hiding_in_tray():
+    from PySide6.QtGui import QCloseEvent
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    window._last_processing_error = "Model download timed out"
+
+    class FakeTray:
+        def isVisible(self):
+            return True
+        def showMessage(self, *args, **kwargs):
+            raise AssertionError("Should not hide a failed app in the system tray")
+
+    window.tray = FakeTray()
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert window._quit_requested
+    window.deleteLater()
+    app.processEvents()
