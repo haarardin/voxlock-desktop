@@ -149,3 +149,45 @@ def test_close_after_model_failure_quits_instead_of_hiding_in_tray():
     assert window._quit_requested
     window.deleteLater()
     app.processEvents()
+
+
+def test_logging_switch_can_disable_and_delete_without_writing_logs(monkeypatch):
+    from PySide6.QtCore import QSettings
+    from voxlock_desktop import ui
+    from voxlock_desktop.logging_setup import LOGGING_SETTING_KEY
+
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings("VoxLock", "VoxLockDesktop")
+    old_present = settings.contains(LOGGING_SETTING_KEY)
+    old_setting = settings.value(LOGGING_SETTING_KEY)
+    called = []
+    deleted = []
+    monkeypatch.setattr(ui, "configure_logging",
+                        lambda **kwargs: called.append(kwargs))
+    monkeypatch.setattr(ui, "delete_saved_logs",
+                        lambda: (deleted.append(True) or (2, 2000)))
+    try:
+        window = MainWindow(enable_tray=False)
+        window.logging_checkbox.setChecked(False)
+        assert not window.logging_checkbox.isChecked()
+        assert window.clear_logs_button.isEnabled()
+        assert settings.value(LOGGING_SETTING_KEY, type=bool) is False
+        if called:
+            assert called[-1]["enabled"] is False
+        window.clear_logs_button.click()
+        assert deleted == [True]
+        assert "Deleted 2 log file" in window.log_feedback.text()
+
+        window.logging_checkbox.setChecked(True)
+        assert window.logging_checkbox.isChecked()
+        assert not window.clear_logs_button.isEnabled()
+        assert settings.value(LOGGING_SETTING_KEY, type=bool) is True
+        assert called[-1]["enabled"] is True
+        window.deleteLater()
+        app.processEvents()
+    finally:
+        if old_present:
+            settings.setValue(LOGGING_SETTING_KEY, old_setting)
+        else:
+            settings.remove(LOGGING_SETTING_KEY)
+        settings.sync()
