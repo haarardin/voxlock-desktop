@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from pathlib import Path
+import logging
 import platform
 
 from PySide6.QtCore import Qt, QSettings, QUrl, QRectF
@@ -15,7 +16,10 @@ from PySide6.QtWidgets import (
 
 from .devices import is_linux, list_inputs, list_outputs
 from .engine import EnrollmentWorker, IsolationWorker, data_directory, profile_file
+from .logging_setup import log_file
 from .style import QSS
+
+logger = logging.getLogger(__name__)
 
 GREEN = "#38db9f"
 BG = "#10151e"
@@ -94,13 +98,14 @@ class LevelGraph(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, enable_tray: bool = True):
         super().__init__()
         self.settings = QSettings("VoxLock", "VoxLockDesktop")
         self.worker: IsolationWorker | None = None
         self.recorder: EnrollmentWorker | None = None
         self.preview_paths: tuple[str, str] | None = None
         self._quit_requested = False
+        self.enable_tray = enable_tray
         self.setWindowTitle("VoxLock Desktop")
         self.resize(1320, 900)
         self.setMinimumSize(950, 690)
@@ -222,6 +227,8 @@ class MainWindow(QMainWindow):
         self.record_progress.setValue(0)
         self.record_progress.hide()
         pv.addWidget(self.record_progress)
+        self.record_feedback = label("Статус записи появится здесь после нажатия кнопки.", "small")
+        pv.addWidget(self.record_feedback)
         center.addWidget(profile)
 
         before, bv = card("Исходный звук")
@@ -389,7 +396,7 @@ class MainWindow(QMainWindow):
 
     def _configure_tray(self):
         self.tray = None
-        if not QSystemTrayIcon.isSystemTrayAvailable():
+        if not self.enable_tray or not QSystemTrayIcon.isSystemTrayAvailable():
             return
         from PySide6.QtWidgets import QStyle
         icon = self.style().standardIcon(QStyle.SP_MediaVolume)
@@ -445,6 +452,7 @@ class MainWindow(QMainWindow):
                 "Проверьте выбранное устройство перед запуском."
             )
         except Exception as exc:
+            logger.exception("Unable to enumerate audio devices")
             self.message.setText(f"Ошибка поиска устройств: {exc}")
 
     def refresh_profile(self):
@@ -481,16 +489,31 @@ class MainWindow(QMainWindow):
             return
         self.recorder = EnrollmentWorker(microphone, parent=self)
         self.recorder.progress.connect(self.record_progress.setValue)
+        self.recorder.progress.connect(self._enrollment_progress)
         self.recorder.success.connect(self._enrollment_ready)
-        self.recorder.failure.connect(lambda msg: self.notify("Запись не удалась: " + msg))
+        self.recorder.failure.connect(self._enrollment_failed)
         self.recorder.finished.connect(self._enrollment_done)
         self.record_progress.setValue(0)
         self.record_progress.show()
         self.record_button.setText("■  Отменить запись")
+        self.record_feedback.setText("Подключаем выбранный микрофон...")
+        logger.info("User requested enrollment with input: %s", microphone)
         self.recorder.start()
         self.notify("Говорите обычным голосом на протяжении 8 секунд.")
 
+    def _enrollment_progress(self, percent: int):
+        self.record_feedback.setText(f"Идёт запись голоса: {percent}% — говорите в микрофон.")
+
+    def _enrollment_failed(self, message: str):
+        logger.error("Enrollment failed: %s", message)
+        self.record_feedback.setText("Ошибка записи: " + message)
+        self.notify("Запись не удалась: " + message, error=True)
+        QMessageBox.warning(self, "Не удалось записать голос",
+                            message + "\n\nПодробности: " + str(log_file()))
+
     def _enrollment_ready(self, path: str):
+        logger.info("Enrollment saved to %s", path)
+        self.record_feedback.setText("Голосовой профиль успешно сохранён.")
         self.refresh_profile()
         self.notify("Голосовой профиль сохранён локально: " + path)
 
@@ -498,6 +521,8 @@ class MainWindow(QMainWindow):
         self.record_button.setEnabled(True)
         self.record_button.setText("●  Перезаписать образец (8 секунд)")
         self.record_progress.hide()
+        if self.recorder and self.recorder.cancelled.is_set():
+            self.record_feedback.setText("Запись отменена.")
         self.recorder = None
         if self._quit_requested:
             self._finish_quit_if_idle()
@@ -626,6 +651,7 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory)))
 
     def notify(self, message: str, error: bool = False):
+        (logger.error if error else logger.info)("UI: %s", message)
         self.message.setText(message)
         self.message.setObjectName("warning" if error else "muted")
         self.message.style().unpolish(self.message)
