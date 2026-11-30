@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=VoxLock Desktop
+GenericName=Voice Isolation
+Comment=Local microphone voice isolation with VoxLock
+Exec=/usr/bin/voxlock-desktop
+Icon=voxlock-desktop
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+StartupNotify=true

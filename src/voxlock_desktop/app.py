@@ -1,0 +1,56 @@
+"""VoxLock Desktop entry point with visible, persistent diagnostics."""
+from __future__ import annotations
+
+import argparse
+import logging
+import signal
+import sys
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+
+from .logging_setup import configure_logging
+from .ui import MainWindow
+
+logger = logging.getLogger(__name__)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="VoxLock Desktop — local voice isolation")
+    parser.add_argument("--debug", action="store_true", help="Enable detailed logs")
+    parser.add_argument("--no-tray", action="store_true",
+                        help="Disable the system tray while diagnosing UI issues")
+    parser.add_argument("--smoke-test", action="store_true",
+                        help="Create and close the window automatically (packaging check)")
+    args, qt_args = parser.parse_known_args()
+
+    configure_logging(debug=args.debug)
+    logger.info("Starting application; Qt options: %s", qt_args)
+
+    try:
+        app = QApplication([sys.argv[0], *qt_args])
+        app.setApplicationName("VoxLock Desktop")
+        app.setOrganizationName("VoxLock")
+        app.setQuitOnLastWindowClosed(False)
+        window = MainWindow(enable_tray=not (args.no_tray or args.smoke_test))
+        window.show()
+        logger.info("Window shown (visible=%s, tray_enabled=%s)",
+                    window.isVisible(), not args.no_tray)
+        app.aboutToQuit.connect(lambda: logger.info("Qt event loop exiting"))
+
+        # Pump Python signal delivery while Qt waits in the native event loop.
+        signal.signal(signal.SIGINT, lambda signum, frame: window.quit_app())
+        timer = QTimer(app)
+        timer.timeout.connect(lambda: None)
+        timer.start(200)
+        app._sigint_pump = timer
+        if args.smoke_test:
+            QTimer.singleShot(600, window.quit_app)
+        sys.exit(app.exec())
+    except Exception:
+        logger.exception("Fatal error during application startup")
+        raise
+
+
+if __name__ == "__main__":
+    main()

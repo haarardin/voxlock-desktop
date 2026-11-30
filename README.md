@@ -1,5 +1,258 @@
 # VoxLock Desktop
 
-Cross-platform desktop application for local, real-time target-speaker voice isolation using [VoxLock](https://github.com/arbazsiddiqui/voxlock).
+Native desktop UI for **local, real-time voice isolation** on Linux and Windows.
+Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock) and built with
+Python, PySide6 and ONNX Runtime.
 
-> Initial repository bootstrap. Implementation is prepared on a feature branch.
+**Status: manually testable MVP.** The source-based app's Linux microphone
+capture and speaker isolation have been tested on Debian 13 by the project
+owner. Linux package installation and Windows hardware/audio are pending
+manual checks; workflow smoke tests only verify executable startup.
+
+## Prebuilt installers (GitHub Actions)
+
+The CI workflow **Build Linux DEB and Windows installer** builds two x64
+installers from the current branch and uploads them as workflow artifacts.
+See [Actions / Build Linux DEB and Windows installer](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-installers.yml).
+Select the latest successful run on `feat/cross-platform-desktop-mvp`
+and download its artifacts:
+
+- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.1.0-1_amd64.deb`
+- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.1.0-windows-x64-setup.exe`
+
+GitHub may require a signed-in account to download workflow artifacts.
+Artifacts are available for 30 days; the `.exe` and `.deb` are inside
+the respective downloaded ZIP archives.
+
+### Install the DEB on Debian 13 KDE
+
+```bash
+sudo apt install ./voxlock-desktop_0.1.0-1_amd64.deb
+voxlock-desktop
+# Or launch VoxLock Desktop from KDE's application menu.
+```
+
+All Python dependencies and the app executable are bundled; you do not
+need a separate venv. The package installs `pulseaudio-utils` through APT.
+PipeWire / PulseAudio must already provide a working audio session.
+To uninstall the package without deleting voice profiles:
+
+```bash
+sudo apt purge voxlock-desktop
+```
+
+### Install the EXE on Windows 10/11 x64
+
+1. Download and unpack the Windows workflow artifact.
+2. Run `VoxLockDesktop-0.1.0-windows-x64-setup.exe`.
+3. Install VoxLock Desktop into your user profile; no Python or Git required.
+4. Install [VB-CABLE](https://vb-audio.com/Cable/) separately
+   (it is a virtual audio driver, **not included** in the installer).
+5. In VoxLock Desktop, select your physical input microphone and VB-CABLE's
+   **CABLE Input** as the output. In calling apps choose **CABLE Output**.
+6. Record an eight-second voice profile and test local before/after recordings.
+
+The installer is **not code-signed**. Windows SmartScreen may show a
+reputation warning; only run the installer you downloaded from your own
+GitHub Actions run. The app creates Start Menu shortcuts and offers a
+desktop shortcut, and it can be uninstalled through Windows Settings.
+User voice profiles and model caches remain after uninstall.
+
+The ONNX model weights (~74 MB) are downloaded on first use; they are not
+bundled. Your voice samples and isolation run locally after download.
+
+### Build installers locally
+
+Linux (Debian 13 with Python 3.12 and development dependencies):
+
+```bash
+python -m pip install . 'pyinstaller>=6.15,<7'
+python packaging/build_bundle.py --target linux
+bash packaging/linux/build_deb.sh
+```
+
+Windows (Python 3.12, Inno Setup 6, Windows PowerShell):
+
+```powershell
+python -m pip install ".[windows]" "pyinstaller>=6.15,<7" pillow
+python packaging/generate_icon.py
+python packaging/build_bundle.py --target windows
+$version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+$iscc = Join-Path "${env:ProgramFiles(x86)}" "Inno Setup 6\ISCC.exe"
+$bundle = (Resolve-Path ".\dist\VoxLockDesktop").Path
+$icon = (Resolve-Path ".\build\icons\voxlock.ico").Path
+& $iscc "/DAppVersion=$version" "/DBundleDir=$bundle" "/DIconPath=$icon" "packaging\windows\VoxLockDesktop.iss"
+```
+
+The workflows smoke-test frozen app startup. They **do not** test microphone
+input, actual speaker separation, or VB-CABLE interaction on physical hardware.
+
+## Linux: Debian 13 / KDE / PipeWire
+
+Requirements: Python 3.10+, microphone, running PipeWire with pipewire-pulse
+(or PulseAudio), and pulseaudio-utils.
+
+~~~bash
+sudo apt update
+sudo apt install python3-venv pulseaudio-utils
+git clone https://github.com/haarardin/voxlock-desktop.git
+cd voxlock-desktop
+git checkout feat/cross-platform-desktop-mvp
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
+voxlock-desktop --debug --no-tray
+~~~
+
+The first time the processing starts, VoxLock downloads approximately 74 MB
+of ONNX weights into the Hugging Face model cache, if needed.
+To download models in advance, run:
+
+~~~bash
+voxlock download
+~~~
+
+1. Select your real microphone and record an **8-second voice profile**.
+2. Click **Start processing**; wait for the enabled status.
+3. In Discord, Telegram or the browser select **VoxLock_Microphone**
+   (display name **VoxLock Microphone**) as your input.
+4. To compare, click **Record comparison (5 seconds)** and open the
+   locally saved before/after WAVs using the interface.
+5. Stop the app when finished; its virtual audio modules are unloaded.
+
+## Debugging startup or missing voice recordings (Debian)
+
+Use the branch from PR #1 (not a local branch based on main):
+
+~~~bash
+git fetch origin
+git switch feat/cross-platform-desktop-mvp
+git pull --ff-only
+source .venv/bin/activate
+python -m pip install -e .
+voxlock-desktop --debug --no-tray 2>&1 | tee ~/voxlock-desktop-terminal.log
+~~~
+
+The app now logs startup and microphone capture events to both stderr and a
+persistent log. The Linux log location defaults to:
+
+~~~text
+~/.local/state/voxlock-desktop/logs/voxlock-desktop.log
+~~~
+
+The `--no-tray` option disables the KDE tray while diagnosing window issues.
+The microphone recording card shows status/progress next to its button,
+and an error dialog appears if capture fails. Capture stalls time out after
+4 seconds without data rather than waiting forever.
+
+Read the last errors with:
+
+~~~bash
+tail -n 100 ~/.local/state/voxlock-desktop/logs/voxlock-desktop.log
+pactl info
+pactl list short sources
+~~~
+
+When the log reports no microphone audio, test physical input with PulseAudio
+tools separately. The app expects an actual input source (not a sink monitor).
+Ctrl+C in the terminal now requests a clean shutdown.
+
+The virtual microphone is only available while processing is running.
+It uses PulseAudio-compatible modules available through PipeWire. No root
+permissions are needed to run the application. You can cancel startup
+while the model is loading, although an in-progress download may need
+to finish before the worker exits.
+
+## Windows 10/11
+
+Requires Python 3.10+ (3.11 recommended), a real microphone, and a
+**separately installed** virtual audio cable, e.g. [VB-CABLE](https://vb-audio.com/Cable/).
+
+In PowerShell:
+
+~~~powershell
+git clone https://github.com/haarardin/voxlock-desktop.git
+cd voxlock-desktop
+git checkout feat/cross-platform-desktop-mvp
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e ".[windows]"
+voxlock-desktop
+~~~
+
+In VoxLock Desktop select the real mic under **Input** and the virtual
+cable *playback* endpoint under **Output** (usually **CABLE Input (VB-Audio
+Virtual Cable)**). In the calling application select the virtual cable
+*recording* endpoint (usually **CABLE Output (VB-Audio Virtual Cable)**).
+
+For safety, VoxLock Desktop only lists recognized **virtual cable**
+playback endpoints; physical speakers and headphones are intentionally
+excluded from the output selector. If no virtual output is found, install
+and activate VB-CABLE first. Device names differ by driver and Windows
+host API. VB-CABLE is not bundled or installed by VoxLock Desktop.
+
+## Voice selection and privacy
+
+For the recommended enrolled mode, the app saves an 8-second voice sample
+locally and uses VoxLock's **model.stream(sample)** to select that voice.
+No neural network training or upload of the microphone audio occurs.
+
+The optional automatic first-speaker mode uses **model.live()**. It passes
+unfiltered speech through during voice selection and may choose another
+person. Avoid this mode if suppressing background voices from the first
+second is important.
+
+The model is downloaded from Hugging Face on initial use. Processing is
+otherwise local. The microphone is not uploaded. The voice profile and
+five-second comparisons are saved only on request under:
+
+- Linux: ~/.local/share/voxlock-desktop (or XDG_DATA_HOME/voxlock-desktop)
+- Windows: %LOCALAPPDATA%/VoxLockDesktop
+
+The comparison WAVs **contain voice recordings**. Delete them when done;
+each new comparison overwrites the previous one.
+
+## Design reference
+
+Save the UI image from the chat in **[assets/reference/](assets/reference/README.md)**,
+for example under the name **voxlock-desktop-concept.png**.
+The running desktop UI is implemented in **src/voxlock_desktop/ui.py**.
+
+## Development
+
+~~~bash
+python -m pip install -e ".[windows]" pytest
+python -m pytest -q
+python -m compileall -q src
+~~~
+
+Project layout:
+
+~~~text
+src/voxlock_desktop/
+  app.py        Qt application entry point
+  ui.py         Styled interactive interface
+  style.py      Shared dark styling for Linux/Windows
+  engine.py     VoxLock worker, profile capture, bounded output FIFO
+  devices.py    PipeWire/PulseAudio and Windows PortAudio backends
+assets/reference/
+tests/
+.github/workflows/
+~~~
+
+## Known limitations
+
+This is an **MVP with test installers**, not a signed production release;
+there is no autostart service yet. VoxLock documents 24 ms **algorithmic** latency, but full end-to-end
+latency is unmeasured and larger. A slow CPU can cause dropouts. Devices
+may reject the selected audio format. Windows virtual mic needs an external
+driver. On Linux, crash leftovers can be inspected with
+**pactl list short modules** and removed by module ID with **pactl
+unload-module ID** only after confirming they belong to this app.
+
+When processing fails, the app is designed to stop rather than
+intentionally fall back to the raw mic. As with any experimental audio
+application, verify what a call recipient actually hears before relying
+on it for privacy-sensitive conversations.
