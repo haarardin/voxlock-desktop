@@ -10,6 +10,8 @@ from pathlib import Path
 import logging
 import os
 import platform
+import subprocess
+import sys
 import threading
 import time
 
@@ -18,8 +20,11 @@ import soundfile as sf
 from PySide6.QtCore import QThread, Signal
 
 from .devices import BLOCK, SAMPLE_RATE, make_session
+from .model_store import local_model_directory, require_local_model, LocalModelError, ModelCheckCancelled
 
 logger = logging.getLogger(__name__)
+
+MODEL_DOWNLOAD_TIMEOUT_SECONDS = 150.0
 
 
 def data_directory() -> Path:
@@ -158,6 +163,7 @@ class EnrollmentWorker(QThread):
 
 
 class IsolationWorker(QThread):
+    model_status = Signal(str)
     ready = Signal(str)
     levels = Signal(float, float)
     performance = Signal(str)
@@ -177,11 +183,108 @@ class IsolationWorker(QThread):
         self._writer = None
         self._writer_error = None
         self._preview_request = threading.Event()
+        self._download_proc: subprocess.Popen | None = None
+        self._download_lock = threading.Lock()
 
     def stop(self):
         self.cancelled.set()
+        with self._download_lock:
+            proc = self._download_proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                # The child may have exited between poll() and terminate().
+                logger.debug("Downloader already exited during cancellation")
         if self.session:
             self.session.abort_capture()
+
+    def _ensure_model(self) -> Path:
+        model_dir = local_model_directory()
+        self.model_status.emit("Checking local model files...")
+        try:
+            return require_local_model(model_dir, cancelled=self.cancelled)
+        except ModelCheckCancelled:
+            raise
+        except (LocalModelError, OSError) as exc:
+            logger.warning("App-local model unavailable (%s); attempting network download", exc)
+
+        if self.cancelled.is_set():
+            raise ModelCheckCancelled("Cancelled before model download")
+        argv = (
+            [sys.executable, "--download-model", "--model-dir", str(model_dir)]
+            if getattr(sys, "frozen", False)
+            else [sys.executable, "-m", "voxlock_desktop.app",
+                  "--download-model", "--model-dir", str(model_dir)]
+        )
+        logger.info("Starting bounded local model download to %s", model_dir)
+        self.model_status.emit(
+            f"Downloading the VoxLock model (up to {MODEL_DOWNLOAD_TIMEOUT_SECONDS:.0f}s). "
+            "You can cancel at any time."
+        )
+        try:
+            process = subprocess.Popen(
+                argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, errors="replace"
+            )
+        except OSError as exc:
+            raise LocalModelError(
+                f"Model download could not start: {exc}\n"
+                f"Save enroll.onnx, chunk_int8.onnx and config.yaml manually in:\n"
+                f"{model_dir}\nThen press Start again."
+            ) from exc
+        with self._download_lock:
+            self._download_proc = process
+        deadline = time.monotonic() + MODEL_DOWNLOAD_TIMEOUT_SECONDS
+        output = ""
+        try:
+            while True:
+                if self.cancelled.is_set():
+                    raise ModelCheckCancelled("Model download cancelled")
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError(
+                        f"Model download timed out after {MODEL_DOWNLOAD_TIMEOUT_SECONDS:.0f} seconds"
+                    )
+                try:
+                    # Child prints only a few filenames and errors. Limit text
+                    # length surfaced to UI; never include private voice data.
+                    stdout, _ = process.communicate(timeout=min(0.25, left))
+                    output = (stdout or "")[-1500:]
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if process.returncode:
+                marker = model_dir / ".last-download-error.txt"
+                try:
+                    detail = marker.read_text(encoding="utf-8").strip()[-1500:]
+                except OSError:
+                    detail = ""
+                raise RuntimeError(
+                    f"Model download failed (exit {process.returncode}). "
+                    f"{detail or output.strip() or 'Network unavailable or server rejected the request.'}"
+                )
+            verified = require_local_model(model_dir, cancelled=self.cancelled)
+            self.model_status.emit("Model download completed. Loading neural network...")
+            return verified
+        except (RuntimeError, OSError, TimeoutError) as exc:
+            raise LocalModelError(
+                f"{exc}\nSave enroll.onnx, chunk_int8.onnx and config.yaml manually in:\n"
+                f"{model_dir}\nThen press Start again."
+            ) from exc
+        finally:
+            if process.poll() is None:
+                try:
+                    process.kill()
+                except OSError:
+                    logger.debug("Downloader already exited before kill()")
+            try:
+                process.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                logger.warning("Downloader did not exit after kill")
+            with self._download_lock:
+                if self._download_proc is process:
+                    self._download_proc = None
 
     def request_preview(self):
         self._preview_request.set()
@@ -206,11 +309,17 @@ class IsolationWorker(QThread):
         preview_clean: list[np.ndarray] = []
         preview_left = 0
         try:
-            # Slow model initialization and possible download stay off the GUI thread.
-            logger.info("Starting VoxLock ONNX model, precision=int8")
+            # Download is isolated in a killable child process with a hard
+            # deadline. VoxLock itself never downloads or uses the HF cache.
+            if self.cancelled.is_set():
+                return
+            model_dir = self._ensure_model()
+            if self.cancelled.is_set():
+                return
+            logger.info("Loading offline VoxLock ONNX model from %s", model_dir)
             import voxlock
 
-            model = voxlock.VoxLock(precision="int8", threads=1)
+            model = voxlock.VoxLock(model_dir=str(model_dir), precision="int8", threads=1)
             if self.cancelled.is_set():
                 return
             if self.voice_sample:

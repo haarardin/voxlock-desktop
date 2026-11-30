@@ -7,9 +7,11 @@ import signal
 import sys
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
-from .logging_setup import configure_logging
+from .logging_setup import configure_logging, is_diagnostic_logging_enabled
+from .model_store import local_model_directory, require_local_model
+from .single_instance import SingleInstance
 from .ui import MainWindow
 
 logger = logging.getLogger(__name__)
@@ -22,31 +24,100 @@ def main() -> None:
                         help="Disable the system tray while diagnosing UI issues")
     parser.add_argument("--smoke-test", action="store_true",
                         help="Create and close the window automatically (packaging check)")
+    parser.add_argument("--smoke-model", action="store_true",
+                        help="Validate and load existing ONNX models without starting the GUI")
+    parser.add_argument("--download-model", action="store_true",
+                        help="Download pinned model to app-local folder without starting GUI")
+    parser.add_argument("--smoke-duration-ms", type=int, default=600,
+                        help="Window lifetime in --smoke-test mode (CI only)")
+    parser.add_argument("--model-dir", default=None,
+                        help="Override destination directory for --download-model")
     args, qt_args = parser.parse_known_args()
 
-    configure_logging(debug=args.debug)
-    logger.info("Starting application; Qt options: %s", qt_args)
+    # GUI log ownership follows the per-user single-instance lock. Otherwise
+    # launching a second copy would briefly open the same rotating file from
+    # two Windows processes and risk rotation conflicts. CLI-only operations
+    # are independent of the GUI lock and do not write persistent logs.
+    if args.download_model or args.smoke_model:
+        configure_logging(debug=args.debug, enabled=False)
+    if args.download_model:
+        from pathlib import Path
+        from .model_download import download_model
+        path = Path(args.model_dir) if args.model_dir else local_model_directory()
+        marker = path / ".last-download-error.txt"
+        try:
+            marker.unlink(missing_ok=True)
+            result = download_model(path)
+            logger.info("App-local VoxLock model is ready: %s", result)
+            return
+        except Exception as exc:
+            logger.exception("Model download failed")
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+                marker.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+            except OSError:
+                logger.warning("Could not write download failure marker: %s", marker)
+            raise SystemExit(2) from exc
+    if args.smoke_model:
+        try:
+            model_dir = require_local_model()
+            import voxlock
+            voxlock.VoxLock(model_dir=str(model_dir), precision="int8", threads=1)
+            logger.info("Offline ONNX model loaded successfully: %s", model_dir)
+            return
+        except Exception:
+            logger.exception("Offline ONNX model startup failed")
+            raise
 
     try:
         app = QApplication([sys.argv[0], *qt_args])
         app.setApplicationName("VoxLock Desktop")
         app.setOrganizationName("VoxLock")
         app.setQuitOnLastWindowClosed(False)
-        window = MainWindow(enable_tray=not (args.no_tray or args.smoke_test))
-        window.show()
-        logger.info("Window shown (visible=%s, tray_enabled=%s)",
-                    window.isVisible(), not args.no_tray)
-        app.aboutToQuit.connect(lambda: logger.info("Qt event loop exiting"))
+        single = SingleInstance()
+        try:
+            try:
+                acquired = single.acquire()
+            except (OSError, RuntimeError) as exc:
+                logger.exception("Could not verify VoxLock single-instance ownership")
+                QMessageBox.critical(
+                    None, "VoxLock Desktop — Startup Error",
+                    f"VoxLock cannot verify that another instance is not running.\n\n"
+                    f"{exc}\n\nThe application will not start a duplicate instance."
+                )
+                return
+            if not acquired:
+                logger.info("Second GUI instance blocked; activating existing window")
+                single.activate_existing()
+                return
+            # We are the only GUI process now. The second-launch path
+            # never opens or rotates another running GUI's logfile.
+            configure_logging(debug=args.debug, enabled=is_diagnostic_logging_enabled())
+            logger.info("Starting application; Qt options: %s", qt_args)
+            # Keep the lock alive through the entire native Qt event loop;
+            # it must not be a temporary object or disappear during startup.
+            app._single_instance = single
+            window = MainWindow(
+                enable_tray=not (args.no_tray or args.smoke_test),
+                debug_logging=args.debug,
+            )
+            single.listen(window._show_from_tray)
+            window.show()
+            logger.info("Window shown (visible=%s, tray_enabled=%s)",
+                        window.isVisible(), not args.no_tray)
+            app.aboutToQuit.connect(lambda: logger.info("Qt event loop exiting"))
 
-        # Pump Python signal delivery while Qt waits in the native event loop.
-        signal.signal(signal.SIGINT, lambda signum, frame: window.quit_app())
-        timer = QTimer(app)
-        timer.timeout.connect(lambda: None)
-        timer.start(200)
-        app._sigint_pump = timer
-        if args.smoke_test:
-            QTimer.singleShot(600, window.quit_app)
-        sys.exit(app.exec())
+            # Pump Python signal delivery while Qt waits in the native event loop.
+            signal.signal(signal.SIGINT, lambda signum, frame: window.quit_app())
+            timer = QTimer(app)
+            timer.timeout.connect(lambda: None)
+            timer.start(200)
+            app._sigint_pump = timer
+            if args.smoke_test:
+                QTimer.singleShot(max(100, args.smoke_duration_ms), window.quit_app)
+            sys.exit(app.exec())
+        finally:
+            single.release()
     except Exception:
         logger.exception("Fatal error during application startup")
         raise

@@ -14,6 +14,9 @@ dist/
 *.wav
 *.flac
 *.onnx
+
+# Downloaded/manual model files are local user data, never git assets.
+models/voxlock-v2-int8/manifest.json
 *.safetensors
 
 # Self-contained installer outputs

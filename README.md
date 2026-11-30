@@ -9,6 +9,37 @@ capture and speaker isolation have been tested on Debian 13 by the project
 owner. Linux package installation and Windows hardware/audio are pending
 manual checks; workflow smoke tests only verify executable startup.
 
+## On-demand app-local model (PR #2)
+
+This branch uses a **small installer**, with no model weights in Git or CI.
+When you first click **Start processing**, VoxLock Desktop looks for the pinned
+INT8 ONNX files in its app-local model folder. If they are absent or damaged,
+it downloads them directly from Hugging Face into that folder (not the global
+Hugging Face cache). The download runs in a separate process with a **150-second
+hard deadline** and can be cancelled by stopping or exiting the app.
+
+On network error or timeout, a dialog shows the failure and the **exact manual
+destination path**, and the UI remains usable. You can manually download
+`enroll.onnx`, `chunk_int8.onnx` and `config.yaml` into that folder,
+then press **Start processing** again. A SHA-256 manifest is created for
+automatic downloads; it is optional for manually copied files. If you replace
+model files, also remove a stale `manifest.json`.
+
+See [exact model download URLs and troubleshooting](models/voxlock-v2-int8/README.md).
+
+Model folders:
+
+- Windows installed EXE: `%LOCALAPPDATA%\\Programs\\VoxLock Desktop\\models\\voxlock-v2-int8\\`
+- Debian installed DEB: `~/.local/share/voxlock-desktop/models/voxlock-v2-int8/`
+- Source checkout: `<repo>/models/voxlock-v2-int8/`
+
+**Linux note:** APT installs executables under root-owned `/opt/`; downloaded
+weights therefore use the writable per-user application data folder. Set
+`VOXLOCK_MODEL_DIR` to an absolute writable path to override this behavior.
+
+**Important:** this feature is in PR #2. The already published **v0.0.1
+Release is unchanged** and still uses Hugging Face's cache.
+
 ## GitHub Release v0.0.1
 
 Stable downloads are attached to the [v0.0.1 release](https://github.com/haarardin/voxlock-desktop/releases/tag/v0.0.1).
@@ -16,16 +47,19 @@ The Windows EXE and Linux DEB are self-contained applications; the ONNX
 model is downloaded at first use, and Windows still requires a separately
 installed VB-CABLE driver. The release is **unsigned**.
 
+**Development build version:** `0.0.2` (PR #2). The tagged `v0.0.1`
+release remains unchanged; do not use its older installers to test this PR.
+
 ## Prebuilt installers (GitHub Actions)
 
 The CI workflow **Build Linux DEB and Windows installer** builds two x64
 installers from the current branch and uploads them as workflow artifacts.
 See [Actions / Build Linux DEB and Windows installer](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-installers.yml).
-Select the latest successful run on `main`
+Select the latest successful run on the PR branch `feat/bundled-local-model-offline`
 and download its artifacts:
 
-- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.1-1_amd64.deb`
-- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.1-windows-x64-setup.exe`
+- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.2-1_amd64.deb`
+- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.2-windows-x64-setup.exe`
 
 GitHub may require a signed-in account to download workflow artifacts.
 Artifacts are available for 30 days; the `.exe` and `.deb` are inside
@@ -34,7 +68,7 @@ the respective downloaded ZIP archives.
 ### Install the DEB on Debian 13 KDE
 
 ```bash
-sudo apt install ./voxlock-desktop_0.0.1-1_amd64.deb
+sudo apt install ./voxlock-desktop_0.0.2-1_amd64.deb
 voxlock-desktop
 # Or launch VoxLock Desktop from KDE's application menu.
 ```
@@ -51,7 +85,7 @@ sudo apt purge voxlock-desktop
 ### Install the EXE on Windows 10/11 x64
 
 1. Download and unpack the Windows workflow artifact.
-2. Run `VoxLockDesktop-0.0.1-windows-x64-setup.exe`.
+2. Run `VoxLockDesktop-0.0.2-windows-x64-setup.exe`.
 3. Install VoxLock Desktop into your user profile; no Python or Git required.
 4. Install [VB-CABLE](https://vb-audio.com/Cable/) separately
    (it is a virtual audio driver, **not included** in the installer).
@@ -63,10 +97,11 @@ The installer is **not code-signed**. Windows SmartScreen may show a
 reputation warning; only run the installer you downloaded from your own
 GitHub Actions run. The app creates Start Menu shortcuts and offers a
 desktop shortcut, and it can be uninstalled through Windows Settings.
-User voice profiles and model caches remain after uninstall.
+User voice profiles remain after uninstall.
 
-The ONNX model weights (~74 MB) are downloaded on first use; they are not
-bundled. Your voice samples and isolation run locally after download.
+The existing v0.0.1 Release downloads model weights into the Hugging Face
+cache. This feature branch uses a cancellable download to the app-local folder
+instead, without bundling large weights in the installer.
 
 ### Build installers locally
 
@@ -112,13 +147,9 @@ python -m pip install -e .
 voxlock-desktop --debug --no-tray
 ~~~
 
-The first time the processing starts, VoxLock downloads approximately 74 MB
-of ONNX weights into the Hugging Face model cache, if needed.
-To download models in advance, run:
-
-~~~bash
-voxlock download
-~~~
+For this branch, the app downloads missing models on first processing start,
+or accepts manual weights in `models/voxlock-v2-int8/`. No staging command,
+Hugging Face global cache, or ONNX files committed to Git are necessary.
 
 1. Select your real microphone and record an **8-second voice profile**.
 2. Click **Start processing**; wait for the enabled status.
@@ -200,6 +231,40 @@ excluded from the output selector. If no virtual output is found, install
 and activate VB-CABLE first. Device names differ by driver and Windows
 host API. VB-CABLE is not bundled or installed by VoxLock Desktop.
 
+## Windows audio devices and virtual machines
+
+VoxLock uses PortAudio's blocking input/output API. Windows **WDM-KS**
+does not implement its blocking-stream operations and may return
+`PaErrorCode -9999: Blocking API not supported yet`. These WDM-KS
+variants are now excluded from device selection. Prefer **Windows WASAPI**
+or **MME** variants of your physical microphone and VB-CABLE playback
+device. Device selection is separate from the model download process.
+
+If Windows is running in a virtual machine without a microphone, it is
+normal that voice enrollment and isolation cannot start. Configure
+microphone passthrough / redirection in the virtual machine, or run the
+application on a Windows machine with a microphone. The `CABLE Output`
+recording endpoint is **not** a substitute for a physical microphone:
+it captures audio sent to VB-CABLE, not your speech.
+
+## Diagnostics: switch logging on or off
+
+Open **Settings → Diagnostics** and uncheck **Enable diagnostic file
+logging** to stop future log writes immediately. The choice is saved
+between launches, including model-downloader subprocesses; application
+errors still appear in the UI when file logging is off.
+
+With logging off, click **Delete Saved Logs** to remove previous
+`voxlock-desktop.log` files and rotated backups, without touching voice
+profiles, model weights, or comparison recordings.
+
+Logging starts **enabled by default** for troubleshooting; you can turn it
+back on at any time. The rotating log is limited to 1 MB plus two backup
+files (about 3 MB total). Locations:
+
+- Windows: `%LOCALAPPDATA%\\VoxLockDesktop\\logs\\voxlock-desktop.log`
+- Linux: `~/.local/state/voxlock-desktop/logs/voxlock-desktop.log`
+
 ## Voice selection and privacy
 
 For the recommended enrolled mode, the app saves an 8-second voice sample
@@ -211,8 +276,8 @@ unfiltered speech through during voice selection and may choose another
 person. Avoid this mode if suppressing background voices from the first
 second is important.
 
-The model is downloaded from Hugging Face on initial use. Processing is
-otherwise local. The microphone is not uploaded. The voice profile and
+ONNX weights are downloaded on demand into the application's local model
+folder and used locally. Microphone audio is never uploaded. The microphone is not uploaded. The voice profile and
 five-second comparisons are saved only on request under:
 
 - Linux: ~/.local/share/voxlock-desktop (or XDG_DATA_HOME/voxlock-desktop)

@@ -87,6 +87,22 @@ def is_virtual_cable_output(name: str) -> bool:
     ))
 
 
+def _windows_blocking_host_api_supported(name: str) -> bool:
+    """WDM-KS PortAudio does not implement blocking read()/write() streams."""
+    normalized = name.casefold().replace(" ", "").replace("-", "")
+    return "wdmks" not in normalized
+
+
+def _windows_api_priority(name: str) -> int:
+    """Prefer Windows audio mixer APIs that support blocking PortAudio IO."""
+    normalized = name.casefold()
+    if "wasapi" in normalized:
+        return 0
+    if "mme" in normalized:
+        return 1
+    return 2
+
+
 def _windows_devices(direction: str) -> list[Device]:
     try:
         import sounddevice as sd
@@ -103,8 +119,11 @@ def _windows_devices(direction: str) -> list[Device]:
         if direction == "output" and not is_virtual_cable_output(item["name"]):
             continue
         api = hostapis[item["hostapi"]]["name"]
-        result.append(Device(str(index), f"{item['name']}  [{api}]"))
-    return result
+        if not _windows_blocking_host_api_supported(api):
+            continue
+        result.append((_windows_api_priority(api), Device(str(index), f"{item['name']}  [{api}]")))
+    result.sort(key=lambda pair: pair[0])
+    return [device for _priority, device in result]
 
 
 def _read_exact(pipe, count: int) -> bytes:
@@ -264,15 +283,32 @@ class WindowsSession:
     def open(self) -> None:
         import sounddevice as sd
 
+        hostapis = sd.query_hostapis()
+        input_device = sd.query_devices(self.microphone)
+        input_api = hostapis[input_device["hostapi"]]["name"]
+        if not _windows_blocking_host_api_supported(input_api):
+            raise RuntimeError(
+                f"Input device '{input_device['name']}' uses '{input_api}', which cannot "
+                "be used with VoxLock's blocking audio stream. Select its Windows WASAPI "
+                "or MME variant instead. For a virtual machine, enable microphone passthrough."
+            )
+        if input_device["max_input_channels"] < 1:
+            raise RuntimeError("The selected device is not a recording input.")
         if self.output is not None:
             target = sd.query_devices(self.output)
+            output_api = hostapis[target["hostapi"]]["name"]
+            if not _windows_blocking_host_api_supported(output_api):
+                raise RuntimeError(
+                    f"Output '{target['name']}' uses unsupported '{output_api}'. "
+                    "Select its Windows WASAPI or MME variant instead."
+                )
             if (target["max_output_channels"] < 1
                     or not is_virtual_cable_output(target["name"])):
                 raise RuntimeError(
                     "Select a virtual cable playback endpoint (e.g. CABLE Input), "
                     "not speakers or headphones."
                 )
-        self.input_rate = int(round(sd.query_devices(self.microphone)["default_samplerate"])) or 48000
+        self.input_rate = int(round(input_device["default_samplerate"])) or 48000
         self.to_model = soxr.ResampleStream(
             self.input_rate, SAMPLE_RATE, 1, dtype="float32", quality="LQ"
         ) if self.input_rate != SAMPLE_RATE else None

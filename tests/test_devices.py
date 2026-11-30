@@ -55,3 +55,49 @@ def test_linux_cleanup_when_remap_source_fails(monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         devices.LinuxSession("mock_microphone").open()
     assert ("unload-module", "129") in calls
+
+
+def test_windows_wdmks_blocking_devices_hidden_and_wasapi_preferred(monkeypatch):
+    items = [
+        {"name": "CABLE Output (VB-Audio Point)", "max_input_channels": 2,
+         "max_output_channels": 0, "hostapi": 0, "default_samplerate": 48000},
+        {"name": "Microphone (USB)", "max_input_channels": 1,
+         "max_output_channels": 0, "hostapi": 1, "default_samplerate": 48000},
+        {"name": "Microphone (USB)", "max_input_channels": 1,
+         "max_output_channels": 0, "hostapi": 2, "default_samplerate": 48000},
+        {"name": "CABLE Input (VB-Audio Virtual Cable)", "max_input_channels": 0,
+         "max_output_channels": 2, "hostapi": 0, "default_samplerate": 48000},
+        {"name": "CABLE Input (VB-Audio Virtual Cable)", "max_input_channels": 0,
+         "max_output_channels": 2, "hostapi": 2, "default_samplerate": 48000},
+    ]
+    hostapis = [
+        {"name": "Windows WDM-KS"},
+        {"name": "MME"},
+        {"name": "Windows WASAPI"},
+    ]
+    fake = SimpleNamespace(
+        query_devices=lambda index=None: items if index is None else items[index],
+        query_hostapis=lambda: hostapis,
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    monkeypatch.setattr(devices, "is_windows", lambda: True)
+    monkeypatch.setattr(devices, "is_linux", lambda: False)
+    assert [x.key for x in devices.list_inputs()] == ["2", "1"]
+    assert [x.key for x in devices.list_outputs()] == ["4"]
+    assert not devices._windows_blocking_host_api_supported("Windows WDM-KS")
+    assert devices._windows_blocking_host_api_supported("Windows WASAPI")
+
+
+def test_windows_wdmks_rejected_before_stream_open(monkeypatch):
+    fake = SimpleNamespace(
+        query_devices=lambda index: {
+            "name": "CABLE Output (VB-Audio Point)",
+            "max_input_channels": 1, "max_output_channels": 0,
+            "hostapi": 0, "default_samplerate": 48000,
+        },
+        query_hostapis=lambda: [{"name": "Windows WDM-KS"}],
+        RawInputStream=lambda **kwargs: pytest.fail("WDM-KS stream must not be opened"),
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    with pytest.raises(RuntimeError, match="microphone passthrough"):
+        devices.WindowsSession("0").open()

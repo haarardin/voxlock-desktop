@@ -16,7 +16,11 @@ from PySide6.QtWidgets import (
 
 from .devices import is_linux, list_inputs, list_outputs
 from .engine import EnrollmentWorker, IsolationWorker, data_directory, profile_file
-from .logging_setup import log_file
+from .model_store import local_model_directory
+from .logging_setup import (
+    LOGGING_SETTING_KEY, configure_logging, delete_saved_logs,
+    is_diagnostic_logging_enabled, log_file,
+)
 from .style import QSS
 
 logger = logging.getLogger(__name__)
@@ -98,13 +102,16 @@ class LevelGraph(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, enable_tray: bool = True):
+    def __init__(self, enable_tray: bool = True, debug_logging: bool = False):
         super().__init__()
         self.settings = QSettings("VoxLock", "VoxLockDesktop")
+        self.debug_logging = debug_logging
         self.worker: IsolationWorker | None = None
         self.recorder: EnrollmentWorker | None = None
         self.preview_paths: tuple[str, str] | None = None
         self._quit_requested = False
+        self._startup_in_progress = False
+        self._last_processing_error = None
         self.enable_tray = enable_tray
         self.setWindowTitle("VoxLock Desktop")
         self.resize(1320, 900)
@@ -128,10 +135,10 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(24, 15, 24, 15)
         hl.addWidget(label("◉  VoxLock Desktop", "brand"))
         hl.addSpacing(20)
-        self.status = label("●  Обработка выключена", "muted")
+        self.status = label("●  Processing stopped", "muted")
         hl.addWidget(self.status)
         hl.addStretch()
-        hl.addWidget(label("⌁  Локально · " + platform.system(), "muted"))
+        hl.addWidget(label("⌁  Local · " + platform.system(), "muted"))
         outer.addWidget(header)
 
         body = QHBoxLayout()
@@ -145,10 +152,10 @@ class MainWindow(QMainWindow):
         sl.setSpacing(7)
         self.nav_buttons: list[QPushButton] = []
         for text, index in [
-            ("◉   Микрофон", 0),
-            ("♙   Мой голос", 1),
-            ("⚙   Настройки", 2),
-            ("ⓘ   О приложении", 3),
+            ("◉   Microphone", 0),
+            ("♙   My Voice", 1),
+            ("⚙   Settings", 2),
+            ("ⓘ   About", 3),
         ]:
             nav = button(text, "nav")
             nav.setCheckable(True)
@@ -157,7 +164,7 @@ class MainWindow(QMainWindow):
             sl.addWidget(nav)
         sl.addStretch()
         sl.addWidget(label("VoxLock · ONNX · 16 kHz", "small"))
-        sl.addWidget(label("Никаких облачных записей", "small"))
+        sl.addWidget(label("No cloud recordings", "small"))
         body.addWidget(sidebar)
 
         self.pages = QStackedWidget()
@@ -175,13 +182,13 @@ class MainWindow(QMainWindow):
         hero, h = card(hero=True)
         titlebar = QHBoxLayout()
         head = QVBoxLayout()
-        head.addWidget(label("Изоляция голоса", "heading"))
+        head.addWidget(label("Voice Isolation", "heading"))
         head.addWidget(label(
-            "Только ваш голос — посторонние разговоры подавляются нейросетью VoxLock.",
+            "Keep only your voice — VoxLock suppresses other speakers in the background.",
             "muted"
         ))
         titlebar.addLayout(head, stretch=1)
-        self.start_button = button("▶  Начать обработку", "primary")
+        self.start_button = button("▶  Start Isolation", "primary")
         self.start_button.clicked.connect(self.toggle_processing)
         titlebar.addWidget(self.start_button)
         h.addLayout(titlebar)
@@ -197,29 +204,29 @@ class MainWindow(QMainWindow):
         side.setSpacing(14)
         columns.addLayout(side, stretch=3)
 
-        devices, dv = card("Устройства")
+        devices, dv = card("Audio Devices")
         self.input_combo = QComboBox()
         self.output_combo = QComboBox()
-        add_row(dv, "Входной микрофон", self.input_combo,
-                "Физический микрофон: USB, Bluetooth или встроенный")
-        add_row(dv, "Выход / виртуальный микрофон", self.output_combo,
-                "Linux: создаётся автоматически · Windows: выберите CABLE Input")
-        self.refresh_button = button("↻  Обновить список устройств")
+        add_row(dv, "Input Microphone", self.input_combo,
+                "Physical microphone: USB, Bluetooth, or built-in")
+        add_row(dv, "Output / Virtual Microphone", self.output_combo,
+                "Linux: created automatically · Windows: select CABLE Input")
+        self.refresh_button = button("↻  Refresh Devices")
         self.refresh_button.clicked.connect(self.refresh_devices)
         dv.addWidget(self.refresh_button)
         center.addWidget(devices)
 
-        profile, pv = card("Голосовой профиль")
+        profile, pv = card("Voice Profile")
         self.profile_status = label("", "muted")
         pv.addWidget(self.profile_status)
-        self.auto_mode = QCheckBox("Автоматически определить первого говорящего")
+        self.auto_mode = QCheckBox("Automatically select the first speaker")
         self.auto_mode.setChecked(False)
         self.auto_mode.toggled.connect(self._refresh_profile_hint)
         pv.addWidget(self.auto_mode)
         self.profile_hint = label("", "small")
         pv.addWidget(self.profile_hint)
         pr = QHBoxLayout()
-        self.record_button = button("●  Записать образец (8 секунд)")
+        self.record_button = button("●  Record Voice Sample (8 seconds)")
         self.record_button.clicked.connect(self.toggle_enrollment)
         pr.addWidget(self.record_button)
         pv.addLayout(pr)
@@ -227,72 +234,72 @@ class MainWindow(QMainWindow):
         self.record_progress.setValue(0)
         self.record_progress.hide()
         pv.addWidget(self.record_progress)
-        self.record_feedback = label("Статус записи появится здесь после нажатия кнопки.", "small")
+        self.record_feedback = label("Recording status will appear here after you click Record.", "small")
         pv.addWidget(self.record_feedback)
         center.addWidget(profile)
 
-        before, bv = card("Исходный звук")
-        bv.addWidget(label("Микрофон: голос, фон и другие собеседники", "small"))
+        before, bv = card("Original Audio")
+        bv.addWidget(label("Microphone: your voice, background sounds, and other speakers", "small"))
         self.input_graph = LevelGraph("#b78bd4")
         bv.addWidget(self.input_graph)
         self.input_level = label("−∞ dBFS", "muted")
         bv.addWidget(self.input_level)
         center.addWidget(before)
 
-        after, av = card("После изоляции")
-        av.addWidget(label("Из виртуального микрофона передаётся обработанный звук", "small"))
+        after, av = card("Isolated Audio")
+        av.addWidget(label("Processed sound sent to your virtual microphone", "small"))
         self.output_graph = LevelGraph(GREEN)
         av.addWidget(self.output_graph)
         self.output_level = label("−∞ dBFS", "muted")
         av.addWidget(self.output_level)
         center.addWidget(after)
 
-        preview, pv = card("Проверка качества")
-        self.preview_button = button("◉  Записать сравнение (5 секунд)")
+        preview, pv = card("Quality Check")
+        self.preview_button = button("◉  Record Comparison (5 seconds)")
         self.preview_button.clicked.connect(self.request_preview)
         self.preview_button.setEnabled(False)
         pv.addWidget(self.preview_button)
-        self.before_button = button("▶  Открыть исходную запись")
-        self.after_button = button("▶  Открыть обработанную запись")
+        self.before_button = button("▶  Play Original Recording")
+        self.after_button = button("▶  Play Isolated Recording")
         self.before_button.clicked.connect(lambda: self.open_preview(0))
         self.after_button.clicked.connect(lambda: self.open_preview(1))
         self.before_button.setEnabled(False)
         self.after_button.setEnabled(False)
         pv.addWidget(self.before_button)
         pv.addWidget(self.after_button)
-        self.performance = label("Модель: 24 мс алгоритмической задержки; полная задержка не измерена", "small")
+        self.performance = label("Model: 24 ms algorithmic latency; end-to-end latency not measured", "small")
         pv.addWidget(self.performance)
         center.addWidget(preview)
 
-        how, hw = card("Как это работает")
+        how, hw = card("How It Works")
         for number, name, explanation in [
-            ("01", "Микрофон", "Захват речи и окружающих звуков"),
-            ("↓", "VoxLock AI", "Выделение голоса по эталону"),
-            ("03", "Виртуальный микрофон", "Обработанный звук для любых звонков"),
+            ("01", "Microphone", "Captures speech and ambient sound"),
+            ("↓", "VoxLock AI", "Isolates your voice using its reference sample"),
+            ("03", "Virtual Microphone", "Clean voice audio for calls and meetings"),
         ]:
             step, st = card()
             st.addWidget(label(f"{number}   {name}", "section"))
             st.addWidget(label(explanation, "small"))
             hw.addWidget(step)
         hw.addWidget(label(
-            "Обработка выполняется на вашем CPU. Звуковые записи сохраняются "
-            "только при явном запросе.", "muted"
+            "Processing runs on your CPU. Audio recordings are saved "
+            "only when you request them.", "muted"
         ))
         side.addWidget(how)
 
-        help_card, hp = card("Подключение")
+        help_card, hp = card("Setup Guide")
         self.connection_help = label(
-            "Linux: выберите VoxLock_Microphone в Discord, Telegram или браузере."
+            "Linux: select VoxLock_Microphone in Discord, Telegram, or your browser."
             if is_linux() else
-            "Windows: установите VB-CABLE, в приложении выберите CABLE Input "
-            "(воспроизведение), а в Discord — CABLE Output (запись).",
+            "Windows: install VB-CABLE and select CABLE Input "
+            "(playback) in VoxLock, then select CABLE Output (recording) in Discord.",
             "muted"
         )
         hp.addWidget(self.connection_help)
         side.addWidget(help_card)
 
-        state, sp = card("Состояние")
-        self.message = label("Ожидание. Выберите микрофон и запишите образец голоса.", "muted")
+        state, sp = card("Status")
+        self.message = label("Ready. Select a microphone and record your voice sample.", "muted")
         sp.addWidget(self.message)
         side.addWidget(state)
         side.addStretch()
@@ -317,24 +324,24 @@ class MainWindow(QMainWindow):
 
     def _profile_page(self):
         page, layout = self._information_page(
-            "Мой голос", "Образец голоса позволяет VoxLock выделять именно вас."
+            "My Voice", "A voice sample helps VoxLock isolate your voice specifically."
         )
-        p, pv = card("Как записать профиль")
+        p, pv = card("How to Record Your Voice Profile")
         pv.addWidget(label(
-            "1. Выберите микрофон на вкладке «Микрофон».\n"
-            "2. В тихой комнате произнесите несколько предложений в течение 8 секунд.\n"
-            "3. Вернитесь на главную вкладку и нажмите «Начать обработку».",
+            "1. Select your microphone on the Microphone tab.\n"
+            "2. Speak a few sentences in a quiet room for 8 seconds.\n"
+            "3. Return to the main tab and click Start Isolation.",
             "muted"
         ))
-        btn = button("Перейти к записи голоса", "primary")
+        btn = button("Go to Voice Recording", "primary")
         btn.clicked.connect(lambda: self.navigate(0))
         pv.addWidget(btn)
         layout.addWidget(p)
-        location, lv = card("Расположение записи")
+        location, lv = card("Voice Sample Location")
         self.profile_location = label(str(profile_file()), "muted")
         self.profile_location.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lv.addWidget(self.profile_location)
-        open_btn = button("Открыть папку с профилем")
+        open_btn = button("Open Profile Folder")
         open_btn.clicked.connect(lambda: self.open_directory(profile_file().parent))
         lv.addWidget(open_btn)
         layout.addWidget(location)
@@ -343,25 +350,59 @@ class MainWindow(QMainWindow):
 
     def _settings_page(self):
         page, layout = self._information_page(
-            "Настройки", "Управление подключением и локальными файлами."
+            "Settings", "Manage audio routing and local files."
         )
-        details, dl = card("Платформенный аудиовыход")
+        details, dl = card("Platform Audio Routing")
         dl.addWidget(label(
-            "Linux: требуется PipeWire с pipewire-pulse (либо PulseAudio), "
-            "pactl, parec и pacat. Виртуальный источник появляется только "
-            "когда запущена обработка.\n\n"
-            "Windows: требуется VB-CABLE или другое виртуальное аудиоустройство. "
-            "VoxLock выводит звук в выбранный playback endpoint; драйвер не "
-            "устанавливается приложением.", "muted"
+            "Linux: requires PipeWire with pipewire-pulse (or PulseAudio), "
+            "pactl, parec, and pacat. The virtual microphone is available only "
+            "while isolation is running.\n\n"
+            "Windows: requires VB-CABLE or another virtual audio device. "
+            "VoxLock routes audio to the selected playback endpoint; the driver is not "
+            "installed by this app.", "muted"
         ))
         layout.addWidget(details)
-        privacy, pl = card("Конфиденциальность")
-        pl.addWidget(label(
-            "Модель работает локально. При первом запуске VoxLock может скачать "
-            "модель ONNX из Hugging Face (~74 MB); микрофон в облако не отправляется. "
-            "Профиль и записи проверки хранятся локально.", "muted"
+        model, ml = card("Local Model")
+        model_path = label(str(local_model_directory()), "muted")
+        model_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        ml.addWidget(model_path)
+        model_open = button("Open Model Folder")
+        model_open.clicked.connect(lambda: self.open_directory(local_model_directory()))
+        ml.addWidget(model_open)
+        ml.addWidget(label(
+            "On first use, the ONNX files download here (not to the Hugging Face cache). "
+            "If the download fails, copy the files here manually and try again.", "small"
         ))
-        open_btn = button("Открыть локальные данные")
+        layout.addWidget(model)
+        diagnostics, gl = card("Diagnostics")
+        self.logging_checkbox = QCheckBox("Enable diagnostic file logging")
+        self.logging_checkbox.setChecked(is_diagnostic_logging_enabled())
+        self.logging_checkbox.toggled.connect(self._set_diagnostic_logging)
+        gl.addWidget(self.logging_checkbox)
+        gl.addWidget(label(
+            "When disabled, VoxLock stops creating and updating diagnostic logs. "
+            "Errors will still appear in the application. Enable logging to investigate problems.", "small"
+        ))
+        self.log_location = label(str(log_file()), "muted")
+        self.log_location.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        gl.addWidget(self.log_location)
+        self.clear_logs_button = button("Delete Saved Logs")
+        self.clear_logs_button.setEnabled(not self.logging_checkbox.isChecked())
+        self.clear_logs_button.clicked.connect(self._clear_saved_logs)
+        gl.addWidget(self.clear_logs_button)
+        self.log_feedback = label(
+            "Turn logging off to delete existing logs." if self.logging_checkbox.isChecked()
+            else "Logging is off. You may delete previous logs.", "small"
+        )
+        gl.addWidget(self.log_feedback)
+        layout.addWidget(diagnostics)
+        privacy, pl = card("Privacy")
+        pl.addWidget(label(
+            "ONNX model files are stored in the application's local model folder. "
+            "Missing model files may be downloaded from Hugging Face on first use; "
+            "voice samples and test recordings always remain local.", "muted"
+        ))
+        open_btn = button("Open Local Data Folder")
         open_btn.clicked.connect(lambda: self.open_directory(data_directory()))
         pl.addWidget(open_btn)
         layout.addWidget(privacy)
@@ -370,17 +411,17 @@ class MainWindow(QMainWindow):
 
     def _about_page(self):
         page, layout = self._information_page(
-            "О VoxLock Desktop", "Открытый GUI-клиент для нейросетевой изоляции голоса."
+            "About VoxLock Desktop", "An open-source desktop application for AI-powered voice isolation."
         )
-        info, il = card("Компоненты")
+        info, il = card("Components")
         il.addWidget(label(
-            "Интерфейс: Python + PySide6\n"
-            "Выделение голоса: VoxLock (Apache 2.0)\n"
-            "Инференс: ONNX Runtime, INT8\n"
+            "User interface: Python + PySide6\n"
+            "Voice isolation: VoxLock (Apache 2.0)\n"
+            "Inference: ONNX Runtime, INT8\n"
             "Linux: PulseAudio / PipeWire\n"
-            "Windows: PortAudio и сторонний виртуальный кабель", "muted"
+            "Windows: PortAudio and a third-party virtual audio cable", "muted"
         ))
-        link = button("Исходники VoxLock ↗")
+        link = button("VoxLock Source Code ↗")
         link.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl("https://github.com/arbazsiddiqui/voxlock"))
         )
@@ -388,6 +429,27 @@ class MainWindow(QMainWindow):
         layout.addWidget(info)
         layout.addStretch()
         return page
+
+    def _set_diagnostic_logging(self, enabled: bool):
+        self.settings.setValue(LOGGING_SETTING_KEY, enabled)
+        self.settings.sync()
+        configure_logging(debug=self.debug_logging, enabled=enabled)
+        self.clear_logs_button.setEnabled(not enabled)
+        self.log_feedback.setText(
+            "Diagnostic logging enabled. Disable it before deleting logs."
+            if enabled else
+            "Diagnostic logging disabled. Existing files are retained until deleted."
+        )
+
+    def _clear_saved_logs(self):
+        try:
+            count, total_bytes = delete_saved_logs()
+        except (OSError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Unable to Delete Logs", str(exc))
+            return
+        self.log_feedback.setText(
+            f"Deleted {count} log file(s), freeing {total_bytes:,} bytes."
+        )
 
     def navigate(self, index: int):
         self.pages.setCurrentIndex(index)
@@ -403,13 +465,13 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(icon)
         self.tray = QSystemTrayIcon(icon, self)
         menu = QMenu(self)
-        open_action = QAction("Показать VoxLock", self)
+        open_action = QAction("Show VoxLock", self)
         open_action.triggered.connect(self._show_from_tray)
         menu.addAction(open_action)
-        stop_action = QAction("Остановить обработку", self)
+        stop_action = QAction("Stop Isolation", self)
         stop_action.triggered.connect(self.stop_processing)
         menu.addAction(stop_action)
-        exit_action = QAction("Выход", self)
+        exit_action = QAction("Quit", self)
         exit_action.triggered.connect(self.quit_app)
         menu.addAction(exit_action)
         self.tray.setContextMenu(menu)
@@ -447,32 +509,39 @@ class MainWindow(QMainWindow):
                         if "CABLE Input" in self.output_combo.itemText(i):
                             self.output_combo.setCurrentIndex(i)
                             break
-            self.message.setText(
-                f"Обнаружено микрофонов: {len(inputs)}. "
-                "Проверьте выбранное устройство перед запуском."
-            )
+            if not inputs and not is_linux():
+                self.notify(
+                    "No compatible microphone detected. WDM-KS devices are unsupported; "
+                    "connect a physical microphone or enable VM microphone passthrough "
+                    "(WASAPI/MME), then click Refresh Devices."
+                )
+            else:
+                self.message.setText(
+                    f"Microphones found: {len(inputs)}. "
+                    "Check the selected device before starting."
+                )
         except Exception as exc:
             logger.exception("Unable to enumerate audio devices")
-            self.message.setText(f"Ошибка поиска устройств: {exc}")
+            self.message.setText(f"Could not enumerate audio devices: {exc}")
 
     def refresh_profile(self):
         path = profile_file()
         if path.exists():
-            self.profile_status.setText("✓  Основной профиль · образец записан")
+            self.profile_status.setText("✓  Voice profile · sample recorded")
         else:
-            self.profile_status.setText("○  Профиль не записан")
+            self.profile_status.setText("○  No voice profile recorded")
         self._refresh_profile_hint()
 
     def _refresh_profile_hint(self):
         if self.auto_mode.isChecked():
             self.profile_hint.setText(
-                "Внимание: первые секунды передаются без фильтра; "
-                "первым говорящим может оказаться другой человек."
+                "Warning: the first few seconds are transmitted unfiltered; "
+                "another person could be selected as the first speaker."
             )
         else:
             self.profile_hint.setText(
-                "Рекомендуется для подавления чужих голосов. "
-                "VoxLock сравнивает речь с вашим образцом."
+                "Recommended for suppressing other speakers. "
+                "VoxLock matches your speech to your voice sample."
             )
 
     def toggle_enrollment(self):
@@ -481,11 +550,11 @@ class MainWindow(QMainWindow):
             self.record_button.setEnabled(False)
             return
         if self.worker and self.worker.isRunning():
-            self.notify("Сначала остановите обработку.")
+            self.notify("Stop isolation before recording a new voice sample.")
             return
         microphone = self.input_combo.currentData()
         if microphone is None:
-            self.notify("Выберите входной микрофон.")
+            self.notify("Select an input microphone.")
             return
         self.recorder = EnrollmentWorker(microphone, parent=self)
         self.recorder.progress.connect(self.record_progress.setValue)
@@ -495,34 +564,34 @@ class MainWindow(QMainWindow):
         self.recorder.finished.connect(self._enrollment_done)
         self.record_progress.setValue(0)
         self.record_progress.show()
-        self.record_button.setText("■  Отменить запись")
-        self.record_feedback.setText("Подключаем выбранный микрофон...")
+        self.record_button.setText("■  Cancel Recording")
+        self.record_feedback.setText("Connecting to the selected microphone...")
         logger.info("User requested enrollment with input: %s", microphone)
         self.recorder.start()
-        self.notify("Говорите обычным голосом на протяжении 8 секунд.")
+        self.notify("Speak naturally for 8 seconds.")
 
     def _enrollment_progress(self, percent: int):
-        self.record_feedback.setText(f"Идёт запись голоса: {percent}% — говорите в микрофон.")
+        self.record_feedback.setText(f"Recording voice sample: {percent}% — keep speaking into your microphone.")
 
     def _enrollment_failed(self, message: str):
         logger.error("Enrollment failed: %s", message)
-        self.record_feedback.setText("Ошибка записи: " + message)
-        self.notify("Запись не удалась: " + message, error=True)
-        QMessageBox.warning(self, "Не удалось записать голос",
-                            message + "\n\nПодробности: " + str(log_file()))
+        self.record_feedback.setText("Recording error: " + message)
+        self.notify("Could not record voice sample: " + message, error=True)
+        QMessageBox.warning(self, "Voice Recording Failed",
+                            message + "\n\nLog file: " + str(log_file()))
 
     def _enrollment_ready(self, path: str):
         logger.info("Enrollment saved to %s", path)
-        self.record_feedback.setText("Голосовой профиль успешно сохранён.")
+        self.record_feedback.setText("Voice profile saved successfully.")
         self.refresh_profile()
-        self.notify("Голосовой профиль сохранён локально: " + path)
+        self.notify("Voice profile saved locally: " + path)
 
     def _enrollment_done(self):
         self.record_button.setEnabled(True)
-        self.record_button.setText("●  Перезаписать образец (8 секунд)")
+        self.record_button.setText("●  Re-record Voice Sample (8 seconds)")
         self.record_progress.hide()
         if self.recorder and self.recorder.cancelled.is_set():
-            self.record_feedback.setText("Запись отменена.")
+            self.record_feedback.setText("Recording cancelled.")
         self.recorder = None
         if self._quit_requested:
             self._finish_quit_if_idle()
@@ -537,73 +606,103 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             return
         if self.recorder and self.recorder.isRunning():
-            self.notify("Завершите запись голосового профиля.")
+            self.notify("Finish recording your voice profile first.")
             return
         microphone = self.input_combo.currentData()
         if microphone is None:
-            self.notify("Входной микрофон не выбран.")
+            self.notify(
+                "No supported input microphone is available. If this is a Windows VM, "
+                "enable microphone passthrough and select a WASAPI/MME input."
+            )
             return
         if is_linux():
             output = None
         else:
             output = self.output_combo.currentData()
             if output is None:
-                self.notify("Выберите виртуальный выход, например CABLE Input (VB-CABLE).")
+                self.notify("Select a virtual output such as CABLE Input (VB-CABLE).")
                 return
             if output == microphone:
-                self.notify("Входной и выходной аудиоустройства должны различаться.")
+                self.notify("Input and output audio devices must be different.")
                 return
         sample = None if self.auto_mode.isChecked() else str(profile_file())
         if sample and not Path(sample).exists():
-            self.notify("Сначала запишите образец голоса или выберите автоматический режим.")
+            self.notify("Record a voice sample first or enable automatic speaker selection.")
             return
         self.settings.setValue("input", microphone)
         self.settings.setValue("output", output or "")
+        self._last_processing_error = None
+        self._startup_in_progress = True
         self.worker = IsolationWorker(microphone, output, sample, parent=self)
         self.worker.ready.connect(self._processing_ready)
+        self.worker.model_status.connect(self._model_loading_status)
         self.worker.levels.connect(self._levels)
         self.worker.performance.connect(self.performance.setText)
         self.worker.preview_saved.connect(self._preview_saved)
-        self.worker.error.connect(lambda msg: self.notify("Ошибка обработки: " + msg, error=True))
+        self.worker.error.connect(self._processing_failed)
         self.worker.finished.connect(self._worker_finished)
-        self.start_button.setText("■  Отменить запуск")
+        self.start_button.setText("■  Cancel Startup")
         self.start_button.setEnabled(True)
         self.record_button.setEnabled(False)
         self.input_combo.setEnabled(False)
         self.output_combo.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self.auto_mode.setEnabled(False)
-        self.status.setText("◌  Загрузка модели / подключение...")
-        self.notify("При первом запуске модель может скачиваться из интернета.")
+        self.status.setText("◌  Checking local model / connecting...")
+        self.notify("Checking model files. Missing weights will download within 150 seconds; click Cancel Startup to stop.")
         self.worker.start()
+
+    def _model_loading_status(self, message: str):
+        if not self._quit_requested and self._startup_in_progress:
+            self.status.setText("◌  " + message)
+            self.notify(message)
+
+    def _processing_failed(self, message: str):
+        logger.error("Processing initialization or runtime failed: %s", message)
+        self._last_processing_error = message
+        is_model = ("model" in message.lower() or "onnx" in message.lower())
+        self.status.setText("●  Model Download Failed" if is_model
+                            else "●  Isolation Error")
+        self.notify("Isolation Error: " + message, error=True)
+        if is_model and not self._quit_requested:
+            QMessageBox.warning(
+                self, "Could Not Load VoxLock Model",
+                message + "\n\n"
+                "Required files for manual installation:\n"
+                "enroll.onnx\nchunk_int8.onnx\nconfig.yaml\n\n"
+                "Save the files in:\n" + str(local_model_directory()) +
+                "\n\nAfter copying the files, click Start Isolation again."
+            )
 
     def _processing_ready(self, source: str):
         if self.worker is None or self.worker.cancelled.is_set():
             return
-        self.status.setText("●  Защита включена")
+        self._startup_in_progress = False
+        self.status.setText("●  Isolation Active")
         self.status.setObjectName("ok")
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
-        self.start_button.setText("■  Остановить обработку")
+        self.start_button.setText("■  Stop Isolation")
         self.start_button.setObjectName("danger")
         self.start_button.style().unpolish(self.start_button)
         self.start_button.style().polish(self.start_button)
         self.start_button.setEnabled(True)
         self.preview_button.setEnabled(True)
-        self.notify("Активно. В приложениях выберите: " + source)
+        self.notify("Active. Select this input in calling apps: " + source)
 
     def stop_processing(self):
         if self.worker is not None:
             self.start_button.setEnabled(False)
-            self.status.setText("◌  Остановка...")
+            self.status.setText("◌  Stopping...")
             self.worker.stop()
 
     def _processing_stopped(self):
-        self.status.setText("●  Обработка выключена")
+        if self._last_processing_error is None:
+            self.status.setText("●  Processing stopped")
         self.status.setObjectName("muted")
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
-        self.start_button.setText("▶  Начать обработку")
+        self.start_button.setText("▶  Start Isolation")
         self.start_button.setObjectName("primary")
         self.start_button.style().unpolish(self.start_button)
         self.start_button.style().polish(self.start_button)
@@ -616,6 +715,7 @@ class MainWindow(QMainWindow):
         self.preview_button.setEnabled(False)
 
     def _worker_finished(self):
+        self._startup_in_progress = False
         self.worker = None
         self._processing_stopped()
         if self._quit_requested:
@@ -629,18 +729,18 @@ class MainWindow(QMainWindow):
 
     def request_preview(self):
         if not self.worker or not self.worker.isRunning():
-            self.notify("Сначала запустите обработку.")
+            self.notify("Start isolation first.")
             return
         self.worker.request_preview()
         self.preview_button.setEnabled(False)
-        self.notify("Сохраняется 5-секундная запись до и после обработки.")
+        self.notify("Recording a 5-second before-and-after comparison.")
 
     def _preview_saved(self, before: str, after: str):
         self.preview_paths = before, after
         self.before_button.setEnabled(True)
         self.after_button.setEnabled(True)
         self.preview_button.setEnabled(True)
-        self.notify("Записи сохранены. Откройте их кнопками для прослушивания.")
+        self.notify("Recordings saved. Use the buttons to listen to them.")
 
     def open_preview(self, index: int):
         if self.preview_paths:
@@ -673,10 +773,16 @@ class MainWindow(QMainWindow):
         self._finish_quit_if_idle()
 
     def closeEvent(self, event):
-        if not self._quit_requested and self.tray and self.tray.isVisible():
+        # Closing the window during a model download must stop the child
+        # and exit, not silently hide the stalled-looking app in the tray.
+        if self._startup_in_progress or self._last_processing_error is not None:
+            # After a startup/runtime failure, close really means Quit; do
+            # not hide a failed app in the system tray and look frozen.
+            self.quit_app()
+        elif not self._quit_requested and self.tray and self.tray.isVisible():
             self.hide()
             self.tray.showMessage(
-                "VoxLock Desktop", "Приложение продолжает работать в трее.",
+                "VoxLock Desktop", "VoxLock Desktop is still running in the system tray.",
                 QSystemTrayIcon.Information, 1500
             )
         else:

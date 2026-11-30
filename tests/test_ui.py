@@ -33,13 +33,13 @@ def test_loading_can_be_cancelled_without_starting_audio(monkeypatch):
     monkeypatch.setattr(IsolationWorker, "start", lambda worker: None)
     window.start_processing()
     assert window.start_button.isEnabled()
-    assert "Отменить" in window.start_button.text()
+    assert "Cancel Startup" in window.start_button.text()
     assert window.worker is not None
     window.stop_processing()
     assert window.worker.cancelled.is_set()
     # A delayed ready signal must not reactivate the already cancelled worker.
     window._processing_ready("Mock virtual microphone")
-    assert "Защита включена" not in window.status.text()
+    assert "Isolation Active" not in window.status.text()
     window._worker_finished()
     assert window.worker is None
     assert window.start_button.isEnabled()
@@ -62,13 +62,132 @@ def test_record_button_reports_progress_and_capture_errors(monkeypatch):
                         lambda *args: warnings.append(args))
     window.record_button.click()
     assert window.recorder is not None
-    assert "Подключаем" in window.record_feedback.text()
+    assert "Connecting" in window.record_feedback.text()
     window._enrollment_progress(50)
     assert "50%" in window.record_feedback.text()
     window._enrollment_failed("No microphone audio received for 4s")
     assert warnings
-    assert "Ошибка записи" in window.record_feedback.text()
+    assert "Recording error" in window.record_feedback.text()
     assert "No microphone audio" in window.message.text()
     window._enrollment_done()
     window.deleteLater()
     app.processEvents()
+
+
+def test_all_ui_copy_is_english():
+    """Catch untranslated GUI strings before they reach either installer."""
+    from pathlib import Path
+    from voxlock_desktop import ui
+    source = Path(ui.__file__).read_text(encoding="utf-8")
+    assert not any("\u0400" <= char <= "\u052f" for char in source)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    assert "Microphone" in window.nav_buttons[0].text()
+    assert "My Voice" in window.nav_buttons[1].text()
+    assert "Settings" in window.nav_buttons[2].text()
+    assert "About" in window.nav_buttons[3].text()
+    assert "Start Isolation" in window.start_button.text()
+    assert "Record Voice Sample" in window.record_button.text()
+    assert "Open Model Folder" in [
+        child.text() for child in window.pages.widget(2).findChildren(
+            __import__("PySide6.QtWidgets", fromlist=["QPushButton"]).QPushButton
+        )
+    ]
+    window.deleteLater()
+    app.processEvents()
+
+
+def test_model_download_error_uses_english_and_shows_manual_path(monkeypatch, tmp_path):
+    from voxlock_desktop import ui
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    messages = []
+    monkeypatch.setattr(ui.QMessageBox, "warning", lambda *args: messages.append(args))
+    monkeypatch.setattr(ui, "local_model_directory", lambda: tmp_path)
+    window._processing_failed("Model download timed out")
+    assert "Model Download Failed" in window.status.text()
+    assert messages
+    title, details = messages[-1][1:3]
+    assert title == "Could Not Load VoxLock Model"
+    assert "Required files for manual installation" in details
+    assert "Save the files in" in details
+    assert str(tmp_path) in details
+    assert "Start Isolation" in details
+    window.deleteLater()
+    app.processEvents()
+
+
+def test_download_status_is_visible_only_during_startup():
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    window._startup_in_progress = True
+    window._model_loading_status("Downloading the VoxLock model (up to 150s).")
+    assert "Downloading the VoxLock model" in window.status.text()
+    assert "Downloading the VoxLock model" in window.message.text()
+    window._startup_in_progress = False
+    window._model_loading_status("Unexpected stale status")
+    assert "Unexpected stale status" not in window.status.text()
+    window.deleteLater()
+    app.processEvents()
+
+
+def test_close_after_model_failure_quits_instead_of_hiding_in_tray():
+    from PySide6.QtGui import QCloseEvent
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    window._last_processing_error = "Model download timed out"
+
+    class FakeTray:
+        def isVisible(self):
+            return True
+        def showMessage(self, *args, **kwargs):
+            raise AssertionError("Should not hide a failed app in the system tray")
+
+    window.tray = FakeTray()
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert window._quit_requested
+    window.deleteLater()
+    app.processEvents()
+
+
+def test_logging_switch_can_disable_and_delete_without_writing_logs(monkeypatch):
+    from PySide6.QtCore import QSettings
+    from voxlock_desktop import ui
+    from voxlock_desktop.logging_setup import LOGGING_SETTING_KEY
+
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings("VoxLock", "VoxLockDesktop")
+    old_present = settings.contains(LOGGING_SETTING_KEY)
+    old_setting = settings.value(LOGGING_SETTING_KEY)
+    called = []
+    deleted = []
+    monkeypatch.setattr(ui, "configure_logging",
+                        lambda **kwargs: called.append(kwargs))
+    monkeypatch.setattr(ui, "delete_saved_logs",
+                        lambda: (deleted.append(True) or (2, 2000)))
+    try:
+        window = MainWindow(enable_tray=False)
+        window.logging_checkbox.setChecked(False)
+        assert not window.logging_checkbox.isChecked()
+        assert window.clear_logs_button.isEnabled()
+        assert settings.value(LOGGING_SETTING_KEY, type=bool) is False
+        if called:
+            assert called[-1]["enabled"] is False
+        window.clear_logs_button.click()
+        assert deleted == [True]
+        assert "Deleted 2 log file" in window.log_feedback.text()
+
+        window.logging_checkbox.setChecked(True)
+        assert window.logging_checkbox.isChecked()
+        assert not window.clear_logs_button.isEnabled()
+        assert settings.value(LOGGING_SETTING_KEY, type=bool) is True
+        assert called[-1]["enabled"] is True
+        window.deleteLater()
+        app.processEvents()
+    finally:
+        if old_present:
+            settings.setValue(LOGGING_SETTING_KEY, old_setting)
+        else:
+            settings.remove(LOGGING_SETTING_KEY)
+        settings.sync()

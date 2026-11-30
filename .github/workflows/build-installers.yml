@@ -39,6 +39,25 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: timeout 40s ./dist/VoxLockDesktop/VoxLockDesktop --smoke-test --no-tray
+      - name: Verify only one Linux GUI process can start
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: bash
+        run: |
+          set -euo pipefail
+          export XDG_DATA_HOME="$(mktemp -d)"
+          exe="./dist/VoxLockDesktop/VoxLockDesktop"
+          "$exe" --smoke-test --no-tray --smoke-duration-ms 15000 &
+          primary=$!
+          trap 'kill "$primary" 2>/dev/null || true; wait "$primary" 2>/dev/null || true; rm -rf "$XDG_DATA_HOME"' EXIT
+          lock="$XDG_DATA_HOME/voxlock-desktop/voxlock-desktop.lock"
+          for i in {1..100}; do
+            if [[ -s "$lock" ]]; then break; fi
+            sleep 0.1
+          done
+          test -s "$lock" || { echo "Primary GUI did not create an instance lock"; exit 1; }
+          timeout 9s "$exe" --smoke-test --no-tray
+          kill -0 "$primary" || { echo "Primary GUI was displaced by duplicate"; exit 1; }
       - name: Build Debian package
         run: bash packaging/linux/build_deb.sh
       - name: Install and smoke-test DEB package
@@ -87,6 +106,59 @@ jobs:
         run: |
           $p = Start-Process -FilePath (Resolve-Path ".\dist\VoxLockDesktop\VoxLockDesktop.exe").Path -ArgumentList @("--smoke-test", "--no-tray") -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Frozen Windows app failed: $($p.ExitCode)" }
+      - name: Verify only one Windows GUI process can start
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "VoxLockInstanceTest"
+          $exe = (Resolve-Path ".\dist\VoxLockDesktop\VoxLockDesktop.exe").Path
+          $lock = Join-Path $env:LOCALAPPDATA "VoxLockDesktop\voxlock-desktop.lock"
+          $primary = Start-Process -FilePath $exe -ArgumentList @("--smoke-test", "--no-tray", "--smoke-duration-ms", "15000") -PassThru
+          try {
+            for ($i=0; $i -lt 100 -and !(Test-Path $lock); $i++) {
+              Start-Sleep -Milliseconds 100
+            }
+            if (!(Test-Path $lock)) { throw "Primary GUI did not create an instance lock: $lock" }
+            $duplicate = Start-Process -FilePath $exe -ArgumentList @("--smoke-test", "--no-tray") -PassThru
+            try {
+              if (!$duplicate.WaitForExit(9000)) { throw "Second Windows GUI did not exit promptly" }
+              if ($duplicate.ExitCode -ne 0) {
+                throw "Second Windows GUI had unexpected exit code $($duplicate.ExitCode)"
+              }
+              $primary.Refresh()
+              if ($primary.HasExited) { throw "Primary GUI exited when second instance started" }
+            }
+            finally {
+              if (!$duplicate.HasExited) { $duplicate.Kill() }
+            }
+          }
+          finally {
+            if (!$primary.HasExited) { $primary.Kill() }
+          }
+      - name: Reject blocked model downloads promptly (windowed Windows EXE)
+        shell: pwsh
+        env:
+          HTTPS_PROXY: http://127.0.0.1:1
+          HTTP_PROXY: http://127.0.0.1:1
+          NO_PROXY: ""
+        run: |
+          $env:VOXLOCK_MODEL_DIR = Join-Path $env:RUNNER_TEMP "voxlock-model-no-network"
+          $exe = (Resolve-Path ".\dist\VoxLockDesktop\VoxLockDesktop.exe").Path
+          $proc = Start-Process -FilePath $exe -ArgumentList @("--download-model") -PassThru
+          try {
+            if (!$proc.WaitForExit(40000)) { throw "Windowed model download did not stop within 40 seconds" }
+            if ($proc.ExitCode -ne 2) { throw "Expected a download failure (exit 2), got $($proc.ExitCode)" }
+            $marker = Join-Path $env:VOXLOCK_MODEL_DIR ".last-download-error.txt"
+            if (!(Test-Path $marker)) { throw "Missing actionable download error marker: $marker" }
+            $message = Get-Content -Raw $marker
+            if ($message -notmatch "Error|Refused|Failed|Timeout|URLError") {
+              throw "Unexpected model download failure details: $message"
+            }
+          }
+          finally {
+            if (!$proc.HasExited) { $proc.Kill() }
+          }
       - name: Install Inno Setup when missing
         shell: pwsh
         run: |

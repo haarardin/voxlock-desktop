@@ -45,7 +45,7 @@ Recommends: pipewire-pulse | pulseaudio
 Homepage: https://github.com/haarardin/voxlock-desktop
 Description: Local target-speaker voice isolation for Linux
  VoxLock Desktop provides an isolated microphone through PipeWire or
- PulseAudio. The model runs locally on CPU; its weights download on first use.
+ PulseAudio. The model runs locally on CPU; weights can download at first use.
 CONTROL
 chmod 0644 "$STAGING/DEBIAN/control"
 mkdir -p "$ROOT/release"
