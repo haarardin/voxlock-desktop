@@ -38,9 +38,15 @@ def configure_logging(debug: bool = False) -> Path:
         "%(asctime)s %(levelname)-7s %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    console = logging.StreamHandler(sys.stderr)
-    console.setFormatter(formatter)
-    root.addHandler(console)
+    # PyInstaller --windowed / --noconsole sets sys.stderr to None on Windows.
+    # A StreamHandler with no stream would raise while logging even the
+    # startup message, masking the download failure we need to display.
+    if sys.stderr is not None:
+        console = logging.StreamHandler(sys.stderr)
+        console.setFormatter(formatter)
+        root.addHandler(console)
+    else:
+        root.addHandler(logging.NullHandler())
 
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
