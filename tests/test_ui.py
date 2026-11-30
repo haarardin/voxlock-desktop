@@ -33,13 +33,13 @@ def test_loading_can_be_cancelled_without_starting_audio(monkeypatch):
     monkeypatch.setattr(IsolationWorker, "start", lambda worker: None)
     window.start_processing()
     assert window.start_button.isEnabled()
-    assert "Отменить" in window.start_button.text()
+    assert "Cancel Startup" in window.start_button.text()
     assert window.worker is not None
     window.stop_processing()
     assert window.worker.cancelled.is_set()
     # A delayed ready signal must not reactivate the already cancelled worker.
     window._processing_ready("Mock virtual microphone")
-    assert "Защита включена" not in window.status.text()
+    assert "Isolation Active" not in window.status.text()
     window._worker_finished()
     assert window.worker is None
     assert window.start_button.isEnabled()
@@ -62,13 +62,36 @@ def test_record_button_reports_progress_and_capture_errors(monkeypatch):
                         lambda *args: warnings.append(args))
     window.record_button.click()
     assert window.recorder is not None
-    assert "Подключаем" in window.record_feedback.text()
+    assert "Connecting" in window.record_feedback.text()
     window._enrollment_progress(50)
     assert "50%" in window.record_feedback.text()
     window._enrollment_failed("No microphone audio received for 4s")
     assert warnings
-    assert "Ошибка записи" in window.record_feedback.text()
+    assert "Recording error" in window.record_feedback.text()
     assert "No microphone audio" in window.message.text()
     window._enrollment_done()
+    window.deleteLater()
+    app.processEvents()
+
+
+def test_all_ui_copy_is_english():
+    """Catch untranslated GUI strings before they reach either installer."""
+    from pathlib import Path
+    from voxlock_desktop import ui
+    source = Path(ui.__file__).read_text(encoding="utf-8")
+    assert not any("\u0400" <= char <= "\u052f" for char in source)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    assert "Microphone" in window.nav_buttons[0].text()
+    assert "My Voice" in window.nav_buttons[1].text()
+    assert "Settings" in window.nav_buttons[2].text()
+    assert "About" in window.nav_buttons[3].text()
+    assert "Start Isolation" in window.start_button.text()
+    assert "Record Voice Sample" in window.record_button.text()
+    assert "Open Model Folder" in [
+        child.text() for child in window.pages.widget(2).findChildren(
+            __import__("PySide6.QtWidgets", fromlist=["QPushButton"]).QPushButton
+        )
+    ]
     window.deleteLater()
     app.processEvents()
