@@ -115,3 +115,17 @@ def test_model_download_error_uses_english_and_shows_manual_path(monkeypatch, tm
     assert "Start Isolation" in details
     window.deleteLater()
     app.processEvents()
+
+
+def test_download_status_is_visible_only_during_startup():
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    window._startup_in_progress = True
+    window._model_loading_status("Downloading the VoxLock model (up to 150s).")
+    assert "Downloading the VoxLock model" in window.status.text()
+    assert "Downloading the VoxLock model" in window.message.text()
+    window._startup_in_progress = False
+    window._model_loading_status("Unexpected stale status")
+    assert "Unexpected stale status" not in window.status.text()
+    window.deleteLater()
+    app.processEvents()
