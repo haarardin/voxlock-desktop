@@ -35,6 +35,10 @@ jobs:
           python -m pip install . "pyinstaller>=6.15,<7"
       - name: Build standalone Linux application
         run: python packaging/build_bundle.py --target linux
+      - name: Download pinned ONNX weights into Linux app directory
+        run: python packaging/download_model.py --dest dist/VoxLockDesktop/models/voxlock-v2-int8
+      - name: Offline ONNX inference session smoke-test (Linux bundle)
+        run: timeout 60s ./dist/VoxLockDesktop/VoxLockDesktop --smoke-model
       - name: Smoke-test standalone Linux application
         env:
           QT_QPA_PLATFORM: offscreen
@@ -47,6 +51,7 @@ jobs:
         run: |
           sudo apt-get install -y ./release/voxlock-desktop_*.deb
           timeout 40s voxlock-desktop --smoke-test --no-tray
+          timeout 60s voxlock-desktop --smoke-model
           sudo apt-get purge -y voxlock-desktop
       - name: Checksums
         run: |
@@ -80,6 +85,8 @@ jobs:
         run: python packaging/generate_icon.py
       - name: Build standalone Windows application
         run: python packaging/build_bundle.py --target windows
+      - name: Download pinned ONNX weights into Windows app directory
+        run: python packaging/download_model.py --dest dist/VoxLockDesktop/models/voxlock-v2-int8
       - name: Smoke-test standalone Windows executable
         shell: pwsh
         env:
@@ -87,6 +94,8 @@ jobs:
         run: |
           $p = Start-Process -FilePath (Resolve-Path ".\dist\VoxLockDesktop\VoxLockDesktop.exe").Path -ArgumentList @("--smoke-test", "--no-tray") -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Frozen Windows app failed: $($p.ExitCode)" }
+          $model = Start-Process -FilePath (Resolve-Path ".\dist\VoxLockDesktop\VoxLockDesktop.exe").Path -ArgumentList @("--smoke-model") -Wait -PassThru
+          if ($model.ExitCode -ne 0) { throw "Frozen Windows offline model failed: $($model.ExitCode)" }
       - name: Install Inno Setup when missing
         shell: pwsh
         run: |
@@ -121,6 +130,8 @@ jobs:
           if (!(Test-Path $exe)) { throw "Installed application is missing: $exe" }
           $test = Start-Process -FilePath $exe -ArgumentList @("--smoke-test", "--no-tray") -Wait -PassThru
           if ($test.ExitCode -ne 0) { throw "Installed app failed smoke test: $($test.ExitCode)" }
+          $model = Start-Process -FilePath $exe -ArgumentList @("--smoke-model") -Wait -PassThru
+          if ($model.ExitCode -ne 0) { throw "Installed offline model failed: $($model.ExitCode)" }
           $uninstaller = Join-Path $dir "unins000.exe"
           if (!(Test-Path $uninstaller)) { throw "Uninstaller is missing" }
           $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
