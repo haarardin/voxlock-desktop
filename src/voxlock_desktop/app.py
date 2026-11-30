@@ -34,13 +34,12 @@ def main() -> None:
                         help="Override destination directory for --download-model")
     args, qt_args = parser.parse_known_args()
 
-    # Model downloads run in a separate process. Never give that child a
-    # persistent log handle: otherwise turning logs off while it is downloading
-    # would leave the child writing until it exits. Errors are returned via the
-    # bounded subprocess and a local .last-download-error.txt marker instead.
-    logging_enabled = is_diagnostic_logging_enabled() and not args.download_model
-    configure_logging(debug=args.debug, enabled=logging_enabled)
-    logger.info("Starting application; Qt options: %s", qt_args)
+    # GUI log ownership follows the per-user single-instance lock. Otherwise
+    # launching a second copy would briefly open the same rotating file from
+    # two Windows processes and risk rotation conflicts. CLI-only operations
+    # are independent of the GUI lock and do not write persistent logs.
+    if args.download_model or args.smoke_model:
+        configure_logging(debug=args.debug, enabled=False)
     if args.download_model:
         from pathlib import Path
         from .model_download import download_model
@@ -91,6 +90,10 @@ def main() -> None:
                 logger.info("Second GUI instance blocked; activating existing window")
                 single.activate_existing()
                 return
+            # We are the only GUI process now. The second-launch path
+            # never opens or rotates another running GUI's logfile.
+            configure_logging(debug=args.debug, enabled=is_diagnostic_logging_enabled())
+            logger.info("Starting application; Qt options: %s", qt_args)
             # Keep the lock alive through the entire native Qt event loop;
             # it must not be a temporary object or disappear during startup.
             app._single_instance = single
