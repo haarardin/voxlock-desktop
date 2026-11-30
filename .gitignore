@@ -15,3 +15,7 @@ dist/
 *.flac
 *.onnx
 *.safetensors
+
+# Self-contained installer outputs
+release/
+*.spec
