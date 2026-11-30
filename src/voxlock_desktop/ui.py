@@ -509,10 +509,17 @@ class MainWindow(QMainWindow):
                         if "CABLE Input" in self.output_combo.itemText(i):
                             self.output_combo.setCurrentIndex(i)
                             break
-            self.message.setText(
-                f"Microphones found: {len(inputs)}. "
-                "Check the selected device before starting."
-            )
+            if not inputs and not is_linux():
+                self.notify(
+                    "No compatible microphone detected. WDM-KS devices are unsupported; "
+                    "connect a physical microphone or enable VM microphone passthrough "
+                    "(WASAPI/MME), then click Refresh Devices."
+                )
+            else:
+                self.message.setText(
+                    f"Microphones found: {len(inputs)}. "
+                    "Check the selected device before starting."
+                )
         except Exception as exc:
             logger.exception("Unable to enumerate audio devices")
             self.message.setText(f"Could not enumerate audio devices: {exc}")
@@ -603,7 +610,10 @@ class MainWindow(QMainWindow):
             return
         microphone = self.input_combo.currentData()
         if microphone is None:
-            self.notify("No input microphone selected.")
+            self.notify(
+                "No supported input microphone is available. If this is a Windows VM, "
+                "enable microphone passthrough and select a WASAPI/MME input."
+            )
             return
         if is_linux():
             output = None
