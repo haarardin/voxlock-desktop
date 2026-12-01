@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import sys
+import ssl
 from pathlib import Path
 import tempfile
 import time
@@ -55,8 +56,12 @@ def _download_one(directory: Path, name: str, remote: str) -> tuple[str, int]:
     size = 0
     start = time.monotonic()
     try:
-        req = Request(url, headers={"User-Agent": "VoxLockDesktop/0.0.1"})
-        with os.fdopen(fd, "wb") as file, urlopen(req, timeout=SOCKET_TIMEOUT) as response:
+        req = Request(url, headers={"User-Agent": "VoxLockDesktop/0.0.3"})
+        options = {}
+        if sys.platform == "darwin":
+            import certifi
+            options["context"] = ssl.create_default_context(cafile=certifi.where())
+        with os.fdopen(fd, "wb") as file, urlopen(req, timeout=SOCKET_TIMEOUT, **options) as response:
             if not response.url.lower().startswith("https://"):
                 raise RuntimeError("Model download redirected to a non-HTTPS URL")
             expected = response.headers.get("Content-Length")

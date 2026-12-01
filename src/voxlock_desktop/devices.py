@@ -1,4 +1,4 @@
-"""Audio backends. Linux uses PulseAudio-compatible PipeWire; Windows uses PortAudio.
+"""Audio backends. Linux uses PulseAudio-compatible PipeWire; Windows and macOS use PortAudio.
 
 No virtual audio driver is installed on Windows. Install VB-CABLE separately and
 select its CABLE Input playback endpoint as the app output.
@@ -40,6 +40,10 @@ def is_windows() -> bool:
     return platform.system() == "Windows"
 
 
+def is_macos() -> bool:
+    return platform.system() == "Darwin"
+
+
 def _pactl(*args: str) -> str:
     completed = subprocess.run(
         ["pactl", *args], capture_output=True, text=True, timeout=8, check=True
@@ -65,7 +69,9 @@ def list_inputs() -> list[Device]:
         return sources
     if is_windows():
         return _windows_devices("input")
-    raise RuntimeError("Supported operating systems: Linux and Windows.")
+    if is_macos():
+        return _macos_devices("input")
+    raise RuntimeError("Supported operating systems: Linux, Windows and macOS.")
 
 
 def list_outputs() -> list[Device]:
@@ -73,6 +79,8 @@ def list_outputs() -> list[Device]:
         return [Device(SINK_NAME, "VoxLock Microphone (PipeWire / PulseAudio)")]
     if is_windows():
         return _windows_devices("output")
+    if is_macos():
+        return _macos_devices("output")
     return []
 
 
@@ -124,6 +132,29 @@ def _windows_devices(direction: str) -> list[Device]:
         result.append((_windows_api_priority(api), Device(str(index), f"{item['name']}  [{api}]")))
     result.sort(key=lambda pair: pair[0])
     return [device for _priority, device in result]
+
+
+def is_macos_virtual_output(name: str) -> bool:
+    """Only explicitly supported loopback driver endpoints; never speakers."""
+    return name.strip().casefold() == "blackhole 2ch"
+
+
+def _macos_devices(direction: str) -> list[Device]:
+    import sounddevice as sd
+    hostapis = sd.query_hostapis()
+    result = []
+    for index, item in enumerate(sd.query_devices()):
+        if item[f"max_{direction}_channels"] < 1:
+            continue
+        if hostapis[item["hostapi"]]["name"].casefold() != "core audio":
+            continue
+        virtual = is_macos_virtual_output(item["name"])
+        if direction == "output" and (not virtual or item["max_output_channels"] < 2):
+            continue
+        if direction == "input" and virtual:
+            continue
+        result.append(Device(str(index), f"{item['name']}  [Core Audio]"))
+    return result
 
 
 def _read_exact(pipe, count: int) -> bytes:
@@ -363,10 +394,155 @@ class WindowsSession:
         self.capture = self.playback = None
 
 
+class MacOSSession:
+    """CoreAudio via PortAudio, bounded callback queues and stereo BlackHole output."""
+
+    def __init__(self, microphone: str, output: str | None = None):
+        from queue import Queue
+        from threading import Event
+        self.microphone = int(microphone)
+        self.output = int(output) if output is not None else None
+        self.capture = self.playback = None
+        self.input_rate = self.output_rate = 0
+        self.to_model = self.from_model = None
+        self._input = Queue(maxsize=12)
+        self._output = Queue(maxsize=12)
+        self._stopped = Event()
+        self._pending_output = np.empty(0, dtype=np.float32)
+
+    @staticmethod
+    def _enqueue_latest(queue, data):
+        from queue import Full, Empty
+        try:
+            queue.put_nowait(data)
+        except Full:
+            try:
+                queue.get_nowait()
+            except Empty:
+                pass
+            try:
+                queue.put_nowait(data)
+            except Full:
+                pass
+
+    def _capture_callback(self, indata, frames, time_info, status):
+        if not self._stopped.is_set():
+            self._enqueue_latest(self._input, np.asarray(indata[:, 0], dtype=np.float32).copy())
+
+    def _playback_callback(self, outdata, frames, time_info, status):
+        from queue import Empty
+        outdata.fill(0)
+        if self._stopped.is_set():
+            self._pending_output = np.empty(0, dtype=np.float32)
+            return
+        pos = 0
+        while pos < frames:
+            if not len(self._pending_output):
+                try:
+                    self._pending_output = self._output.get_nowait()
+                except Empty:
+                    break
+            count = min(frames - pos, len(self._pending_output))
+            outdata[pos:pos + count, :] = self._pending_output[:count, None]
+            self._pending_output = self._pending_output[count:]
+            pos += count
+
+    def open(self):
+        import sounddevice as sd
+        hostapis = sd.query_hostapis()
+        source = sd.query_devices(self.microphone)
+        if (hostapis[source["hostapi"]]["name"].casefold() != "core audio"
+                or source["max_input_channels"] < 1
+                or is_macos_virtual_output(source["name"])):
+            raise RuntimeError("Select a real Core Audio microphone, not BlackHole.")
+        target = None
+        if self.output is not None:
+            target = sd.query_devices(self.output)
+            if (self.output == self.microphone
+                    or hostapis[target["hostapi"]]["name"].casefold() != "core audio"
+                    or target["max_output_channels"] < 2
+                    or not is_macos_virtual_output(target["name"])):
+                raise RuntimeError("Install and select BlackHole 2ch, not physical speakers.")
+        self.input_rate = int(round(source["default_samplerate"]))
+        self.to_model = (soxr.ResampleStream(self.input_rate, SAMPLE_RATE, 1,
+                                             dtype="float32", quality="LQ")
+                         if self.input_rate != SAMPLE_RATE else None)
+        try:
+            if self._stopped.is_set():
+                raise RuntimeError("Audio startup cancelled.")
+            self.capture = sd.InputStream(
+                device=self.microphone, samplerate=self.input_rate, channels=1,
+                dtype="float32", blocksize=round(self.input_rate * 0.04),
+                callback=self._capture_callback,
+            )
+            self.capture.start()
+            if target is not None:
+                self.output_rate = int(round(target["default_samplerate"]))
+                self.from_model = (soxr.ResampleStream(SAMPLE_RATE, self.output_rate, 1,
+                                                       dtype="float32", quality="LQ")
+                                   if self.output_rate != SAMPLE_RATE else None)
+                self.playback = sd.OutputStream(
+                    device=self.output, samplerate=self.output_rate, channels=2,
+                    dtype="float32", blocksize=round(self.output_rate * 0.04),
+                    callback=self._playback_callback,
+                )
+                self.playback.start()
+        except Exception as exc:
+            self.close()
+            raise RuntimeError(
+                f"Core Audio could not start: {exc}. Check System Settings > "
+                "Privacy & Security > Microphone and Audio MIDI Setup."
+            ) from exc
+
+    def read(self):
+        from queue import Empty
+        deadline = time.monotonic() + 4
+        while not self._stopped.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("No Core Audio microphone frames for 4s. Check microphone permission and connection.")
+            try:
+                pcm = self._input.get(timeout=min(remaining, 0.1))
+            except Empty:
+                continue
+            return self.to_model.resample_chunk(pcm) if self.to_model else pcm
+        raise RuntimeError("Audio capture cancelled.")
+
+    def write(self, pcm):
+        if self.playback is None:
+            raise RuntimeError("No BlackHole 2ch playback stream.")
+        if self._stopped.is_set():
+            return
+        data = self.from_model.resample_chunk(pcm) if self.from_model else pcm
+        if len(data):
+            self._enqueue_latest(self._output, np.asarray(data, dtype=np.float32).copy())
+
+    def abort_capture(self):
+        self._stopped.set()
+
+    def close(self):
+        self._stopped.set()
+        for stream in (self.capture, self.playback):
+            if stream is not None:
+                try:
+                    stream.abort()
+                except Exception:
+                    logger.debug("Core Audio abort failed", exc_info=True)
+                try:
+                    stream.close()
+                except Exception:
+                    logger.debug("Core Audio close failed", exc_info=True)
+        self.capture = self.playback = None
+
+
 def make_session(microphone: str, output: str | None = None,
                  create_output: bool = True):
     if is_linux():
         return LinuxSession(microphone, create_output=create_output)
     if is_windows():
         return WindowsSession(microphone, output if create_output else None)
-    raise RuntimeError("Only Linux and Windows are supported.")
+    if is_macos():
+        if create_output and output is None:
+            raise RuntimeError("Select BlackHole 2ch before starting isolation.")
+        return MacOSSession(microphone, output if create_output else None)
+    raise RuntimeError("Only Linux, Windows and macOS are supported.")

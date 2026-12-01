@@ -52,6 +52,9 @@ def local_model_directory() -> Path:
     override = os.environ.get("VOXLOCK_MODEL_DIR")
     if override:
         return Path(override).expanduser().absolute()
+    if platform.system() == "Darwin":
+        # Never write into a signed .app or a read-only disk image.
+        return Path.home() / "Library" / "Application Support" / "VoxLockDesktop" / MODEL_SUBDIR
     if getattr(sys, "frozen", False) and platform.system() == "Linux":
         # DEB: /opt is root-owned. Do not make a shared executable path writable.
         data = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))

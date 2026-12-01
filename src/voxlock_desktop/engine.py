@@ -31,6 +31,8 @@ def data_directory() -> Path:
     if platform.system() == "Windows":
         base = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
         return base / "VoxLockDesktop"
+    if platform.system() == "Darwin":
+        return Path.home() / "Library" / "Application Support" / "VoxLockDesktop"
     base = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
     return base / "voxlock-desktop"
 
@@ -338,8 +340,11 @@ class IsolationWorker(QThread):
                 target=self._output_loop, name="voxlock-playback", daemon=True
             )
             self._writer.start()
-            self.ready.emit("VoxLock Microphone" if platform.system() == "Linux"
-                            else "VB-CABLE: choose CABLE Output as microphone")
+            self.ready.emit({
+                "Linux": "VoxLock Microphone",
+                "Darwin": "BlackHole 2ch: choose it as microphone in your calling app",
+                "Windows": "VB-CABLE: choose CABLE Output as microphone",
+            }[platform.system()])
             frames = 0
             while not self.cancelled.is_set():
                 pcm = self.session.read()

@@ -47,6 +47,8 @@ class PrivateRotatingHandler(RotatingFileHandler):
 def log_file() -> Path:
     if os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "VoxLockDesktop"
+    elif sys.platform == "darwin":
+        return Path.home() / "Library" / "Logs" / "VoxLockDesktop" / "voxlock-desktop.log"
     else:
         base = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "voxlock-desktop"
     return base / "logs" / "voxlock-desktop.log"
