@@ -5,8 +5,9 @@ from collections import deque
 from pathlib import Path
 import logging
 import platform
+import sys
 
-from PySide6.QtCore import Qt, QSettings, QUrl, QRectF
+from PySide6.QtCore import Qt, QSettings, QUrl, QRectF, QMicrophonePermission
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from .devices import is_linux, list_inputs, list_outputs
+from .devices import is_linux, is_macos, is_windows, list_inputs, list_outputs
 from .engine import EnrollmentWorker, IsolationWorker, data_directory, profile_file
 from .model_store import local_model_directory
 from .logging_setup import (
@@ -110,6 +111,7 @@ class MainWindow(QMainWindow):
         self.recorder: EnrollmentWorker | None = None
         self.preview_paths: tuple[str, str] | None = None
         self._quit_requested = False
+        self._microphone_permission_pending = False
         self._startup_in_progress = False
         self._last_processing_error = None
         self.enable_tray = enable_tray
@@ -210,7 +212,7 @@ class MainWindow(QMainWindow):
         add_row(dv, "Input Microphone", self.input_combo,
                 "Physical microphone: USB, Bluetooth, or built-in")
         add_row(dv, "Output / Virtual Microphone", self.output_combo,
-                "Linux: created automatically · Windows: select CABLE Input")
+                "Linux: created automatically · macOS: BlackHole 2ch · Windows: CABLE Input")
         self.refresh_button = button("↻  Refresh Devices")
         self.refresh_button.clicked.connect(self.refresh_devices)
         dv.addWidget(self.refresh_button)
@@ -291,6 +293,9 @@ class MainWindow(QMainWindow):
         self.connection_help = label(
             "Linux: select VoxLock_Microphone in Discord, Telegram, or your browser."
             if is_linux() else
+            "macOS: install BlackHole 2ch, select it as VoxLock output, "
+            "then choose BlackHole 2ch as the microphone in your calling app."
+            if is_macos() else
             "Windows: install VB-CABLE and select CABLE Input "
             "(playback) in VoxLock, then select CABLE Output (recording) in Discord.",
             "muted"
@@ -359,7 +364,11 @@ class MainWindow(QMainWindow):
             "while isolation is running.\n\n"
             "Windows: requires VB-CABLE or another virtual audio device. "
             "VoxLock routes audio to the selected playback endpoint; the driver is not "
-            "installed by this app.", "muted"
+            "installed by this app.\n\n"
+            "macOS: install BlackHole 2ch separately, grant microphone permission "
+            "in System Settings > Privacy & Security > Microphone, then select "
+            "BlackHole 2ch as the output and as the input in calling apps. "
+            "Keep your normal speakers/headphones as the system output.", "muted"
         ))
         layout.addWidget(details)
         model, ml = card("Local Model")
@@ -419,7 +428,8 @@ class MainWindow(QMainWindow):
             "Voice isolation: VoxLock (Apache 2.0)\n"
             "Inference: ONNX Runtime, INT8\n"
             "Linux: PulseAudio / PipeWire\n"
-            "Windows: PortAudio and a third-party virtual audio cable", "muted"
+            "Windows: PortAudio and a third-party virtual audio cable\n"
+            "macOS: Core Audio / PortAudio and BlackHole 2ch", "muted"
         ))
         link = button("VoxLock Source Code ↗")
         link.clicked.connect(
@@ -509,7 +519,9 @@ class MainWindow(QMainWindow):
                         if "CABLE Input" in self.output_combo.itemText(i):
                             self.output_combo.setCurrentIndex(i)
                             break
-            if not inputs and not is_linux():
+            if not inputs and is_macos():
+                self.notify("No Core Audio microphone found. Check microphone permission and Audio MIDI Setup.")
+            elif not inputs and is_windows():
                 self.notify(
                     "No compatible microphone detected. WDM-KS devices are unsupported; "
                     "connect a physical microphone or enable VM microphone passthrough "
@@ -544,6 +556,38 @@ class MainWindow(QMainWindow):
                 "VoxLock matches your speech to your voice sample."
             )
 
+    def _microphone_permission_granted(self):
+        # Qt requires a bundled GUI for explicit macOS permission requests.
+        # Source runs use the hosting terminal's normal OS permission flow.
+        if not is_macos() or not getattr(sys, "frozen", False):
+            return True
+        app = QApplication.instance()
+        permission = QMicrophonePermission()
+        status = app.checkPermission(permission)
+        if status == Qt.PermissionStatus.Granted:
+            return True
+        if status == Qt.PermissionStatus.Undetermined:
+            if not self._microphone_permission_pending:
+                self._microphone_permission_pending = True
+                self.notify("Allow microphone access in the macOS permission prompt, then try again.")
+                try:
+                    app.requestPermission(permission, self, self._microphone_permission_finished)
+                except Exception as exc:
+                    self._microphone_permission_pending = False
+                    self.notify(f"Could not request microphone access: {exc}", error=True)
+        else:
+            self.notify("Microphone access denied. Enable VoxLock Desktop in System Settings > Privacy & Security > Microphone.", error=True)
+        return False
+
+    def _microphone_permission_finished(self, permission):
+        self._microphone_permission_pending = False
+        if not self._quit_requested:
+            if permission.status() == Qt.PermissionStatus.Granted:
+                self.refresh_devices()
+                self.notify("Microphone access granted. Click Record or Start Isolation again.")
+            else:
+                self.notify("Microphone access denied. Enable VoxLock Desktop in System Settings > Privacy & Security > Microphone.", error=True)
+
     def toggle_enrollment(self):
         if self.recorder and self.recorder.isRunning():
             self.recorder.cancel()
@@ -551,6 +595,8 @@ class MainWindow(QMainWindow):
             return
         if self.worker and self.worker.isRunning():
             self.notify("Stop isolation before recording a new voice sample.")
+            return
+        if not self._microphone_permission_granted():
             return
         microphone = self.input_combo.currentData()
         if microphone is None:
@@ -608,11 +654,14 @@ class MainWindow(QMainWindow):
         if self.recorder and self.recorder.isRunning():
             self.notify("Finish recording your voice profile first.")
             return
+        if not self._microphone_permission_granted():
+            return
         microphone = self.input_combo.currentData()
         if microphone is None:
             self.notify(
-                "No supported input microphone is available. If this is a Windows VM, "
-                "enable microphone passthrough and select a WASAPI/MME input."
+                "No supported input microphone is available. "
+                + ("Check macOS microphone permission and Audio MIDI Setup." if is_macos() else
+                   "Connect a microphone; in a Windows VM enable passthrough and select WASAPI/MME.")
             )
             return
         if is_linux():
@@ -620,7 +669,8 @@ class MainWindow(QMainWindow):
         else:
             output = self.output_combo.currentData()
             if output is None:
-                self.notify("Select a virtual output such as CABLE Input (VB-CABLE).")
+                self.notify("Install and select BlackHole 2ch, then Refresh Devices." if is_macos()
+                            else "Select a virtual output such as CABLE Input (VB-CABLE).")
                 return
             if output == microphone:
                 self.notify("Input and output audio devices must be different.")

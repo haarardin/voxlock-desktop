@@ -4,13 +4,15 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import platform
+import plistlib
+import subprocess
 
 from PyInstaller.__main__ import run
 
 
 def main():
     parser = argparse.ArgumentParser(description="Build VoxLock Desktop binaries")
-    parser.add_argument("--target", choices=("linux", "windows"), required=True)
+    parser.add_argument("--target", choices=("linux", "windows", "macos"), required=True)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     command = [
@@ -41,11 +43,40 @@ def main():
         if not icon.is_file():
             parser.error(f"Generate icon before building: {icon}")
         command.extend(["--windowed", "--icon", str(icon)])
+    elif args.target == "macos":
+        if platform.system() != "Darwin":
+            parser.error("macOS bundles must be built on macOS.")
+        icon = root / "build" / "icons" / "voxlock.icns"
+        if not icon.is_file():
+            parser.error(f"Generate icon before building: {icon}")
+        command.extend(["--windowed", "--icon", str(icon),
+                        "--osx-bundle-identifier", "io.github.haarardin.voxlockdesktop",
+                        "--target-architecture", platform.machine(),
+                        "--collect-data", "certifi",
+                        "--hidden-import", "PySide6.QtMultimedia"])
     elif platform.system() != "Linux":
         parser.error("Linux bundles must be built on Linux.")
 
     command.append(str(root / "packaging" / "launcher.py"))
     run(command)
+    if args.target == "macos":
+        import tomllib
+        bundle = root / "dist" / "VoxLockDesktop.app"
+        plist = bundle / "Contents" / "Info.plist"
+        metadata = plistlib.loads(plist.read_bytes())
+        version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+        metadata.update({
+            "CFBundleDisplayName": "VoxLock Desktop",
+            "CFBundleShortVersionString": version,
+            "CFBundleVersion": version,
+            "NSMicrophoneUsageDescription": "VoxLock needs microphone access to isolate your voice locally and record your voice profile.",
+            "LSMinimumSystemVersion": "14.0",
+            "NSHighResolutionCapable": True,
+        })
+        plist.write_bytes(plistlib.dumps(metadata))
+        # PyInstaller signs nested binaries. Re-sign outer bundle after plist edit.
+        subprocess.run(["codesign", "--force", "--sign", "-", str(bundle)], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
 
 
 if __name__ == "__main__":
