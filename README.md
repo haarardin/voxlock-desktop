@@ -1,6 +1,6 @@
 # VoxLock Desktop
 
-Native desktop UI for **local, real-time voice isolation** on Linux and Windows.
+Native desktop UI for **local, real-time voice isolation** on Linux, Windows and macOS (macOS is experimental).
 Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock) and built with
 Python, PySide6 and ONNX Runtime.
 
@@ -40,26 +40,74 @@ weights therefore use the writable per-user application data folder. Set
 **Important:** this feature is in PR #2. The already published **v0.0.1
 Release is unchanged** and still uses Hugging Face's cache.
 
-## GitHub Release v0.0.1
+## GitHub Release v0.0.2
 
-Stable downloads are attached to the [v0.0.1 release](https://github.com/haarardin/voxlock-desktop/releases/tag/v0.0.1).
+Stable downloads are attached to the [v0.0.2 release](https://github.com/haarardin/voxlock-desktop/releases/tag/v0.0.2).
 The Windows EXE and Linux DEB are self-contained applications; the ONNX
 model is downloaded at first use, and Windows still requires a separately
 installed VB-CABLE driver. The release is **unsigned**.
 
-**Development build version:** `0.0.2` (PR #2). The tagged `v0.0.1`
-release remains unchanged; do not use its older installers to test this PR.
+**Development build version:** `0.0.3` (PR #3). The tagged `v0.0.1` and
+`v0.0.2` releases remain unchanged; use CI artifacts to test this PR.
+
+## macOS (Apple Silicon and Intel, experimental)
+
+CI builds separate native DMGs for Apple Silicon (arm64) and Intel (x86_64).
+The target is macOS 14 or newer; actual minimum-version and hardware validation
+are pending. No Rosetta, Python installation or Homebrew is required to run the
+packaged app. Intel uses ONNX Runtime 1.23.0 because recent releases do not
+provide Intel macOS wheels; real model-load and synthetic inference tests gate
+the build. Intel also pins the complete PyObjC AVFoundation dependency
+family to 11.1: PyObjC 13.1 fails importing CoreMedia on the Intel runner
+due to its unresolved Swift CoreMedia library. Apple Silicon keeps the
+previously passing dependency range. The Intel workaround must pass the
+native import and frozen-app smoke tests before the installer is accepted.
+Install a virtual audio driver separately:
+
+1. Download the matching DMG from the [macOS CI workflow](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-macos.yml).
+2. Open it and drag VoxLockDesktop.app into Applications.
+3. Install [BlackHole 2ch](https://existential.audio/blackhole/) (or
+   `brew install --cask blackhole-2ch` if you already use Homebrew).
+4. Launch VoxLock and allow microphone access when requested via Apple's
+   native AVFoundation authorization API. If denied, open
+   System Settings > Privacy & Security > Microphone and enable VoxLock Desktop.
+5. Select the built-in or USB microphone as input and **BlackHole 2ch** as output.
+   In Discord/Zoom/Teams/etc., select **BlackHole 2ch** as the microphone.
+   Leave normal headphones/speakers selected for system and call playback.
+6. Record a voice profile, start isolation, and verify a local recording and a call.
+
+DMGs contain ad-hoc signed apps, **not Developer ID signed or notarized**. Gatekeeper
+may block first launch; for a verified trusted build use System Settings >
+Privacy & Security > Open Anyway if available. Do not disable Gatekeeper
+globally. Driver installation may require administrator privileges. The
+application does not bundle or install BlackHole.
+
+Models, profiles and comparison recordings: `~/Library/Application Support/VoxLockDesktop/`.
+Logs: `~/Library/Logs/VoxLockDesktop/voxlock-desktop.log`. Model files are
+never written into the signed .app. Downloads use the existing bounded
+downloader; the model folder can be opened in Settings. Source runs may
+require granting microphone permission to the terminal or Python host.
+
+Build on a native Mac with Python 3.12:
+```bash
+python -m pip install . 'pyinstaller>=6.15,<7' pillow
+python packaging/generate_icon.py --out build/icons/voxlock.icns
+python packaging/build_bundle.py --target macos
+bash packaging/macos/build_dmg.sh
+```
+Physical microphone capture, permission prompts, BlackHole routing, and
+end-to-end isolation require manual MacBook testing; CI cannot establish them.
 
 ## Prebuilt installers (GitHub Actions)
 
 The CI workflow **Build Linux DEB and Windows installer** builds two x64
 installers from the current branch and uploads them as workflow artifacts.
 See [Actions / Build Linux DEB and Windows installer](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-installers.yml).
-Select the latest successful run on the PR branch `feat/bundled-local-model-offline`
+Select the latest successful run on `feat/macos-desktop` (PR #3)
 and download its artifacts:
 
-- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.2-1_amd64.deb`
-- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.2-windows-x64-setup.exe`
+- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.3-1_amd64.deb`
+- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.3-windows-x64-setup.exe`
 
 GitHub may require a signed-in account to download workflow artifacts.
 Artifacts are available for 30 days; the `.exe` and `.deb` are inside
@@ -68,7 +116,7 @@ the respective downloaded ZIP archives.
 ### Install the DEB on Debian 13 KDE
 
 ```bash
-sudo apt install ./voxlock-desktop_0.0.2-1_amd64.deb
+sudo apt install ./voxlock-desktop_0.0.3-1_amd64.deb
 voxlock-desktop
 # Or launch VoxLock Desktop from KDE's application menu.
 ```
@@ -85,7 +133,7 @@ sudo apt purge voxlock-desktop
 ### Install the EXE on Windows 10/11 x64
 
 1. Download and unpack the Windows workflow artifact.
-2. Run `VoxLockDesktop-0.0.2-windows-x64-setup.exe`.
+2. Run `VoxLockDesktop-0.0.3-windows-x64-setup.exe`.
 3. Install VoxLock Desktop into your user profile; no Python or Git required.
 4. Install [VB-CABLE](https://vb-audio.com/Cable/) separately
    (it is a virtual audio driver, **not included** in the installer).

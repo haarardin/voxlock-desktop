@@ -1,0 +1,137 @@
+name: Build macOS DMG
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS ${{ matrix.arch }} DMG
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            python_arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+            python_arch: x64
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.python_arch }}
+          cache: pip
+      - name: Install native Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install . 'pyinstaller>=6.15,<7' pillow
+          python -m pip check
+          python - <<'PY'
+          import platform
+          from importlib.metadata import version
+          if platform.machine() == "x86_64":
+              for name in ("pyobjc-core", "pyobjc-framework-AVFoundation",
+                           "pyobjc-framework-CoreMedia", "pyobjc-framework-CoreAudio",
+                           "pyobjc-framework-Cocoa", "pyobjc-framework-Quartz"):
+                  installed = version(name)
+                  print(f"{name}=={installed}")
+                  assert installed == "11.1", (name, installed)
+          PY
+          python -c "import platform, onnxruntime, sounddevice, AVFoundation; assert platform.machine() == '${{ matrix.arch }}'; print(platform.machine(), onnxruntime.__version__); print(sounddevice.query_hostapis())"
+      - name: Build signed application bundle
+        run: |
+          python packaging/generate_icon.py --out build/icons/voxlock.icns
+          python packaging/build_bundle.py --target macos
+          codesign --verify --deep --strict dist/VoxLockDesktop.app
+          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' dist/VoxLockDesktop.app/Contents/Info.plist
+          file dist/VoxLockDesktop.app/Contents/MacOS/VoxLockDesktop
+          find dist/VoxLockDesktop.app -iname 'libqcocoa.dylib' -print | grep -q .
+          test "$(lipo -archs dist/VoxLockDesktop.app/Contents/MacOS/VoxLockDesktop)" = "${{ matrix.arch }}"
+      - name: Frozen GUI and Core Audio smoke
+        run: |
+          python - <<'PY'
+          import subprocess
+          exe = "dist/VoxLockDesktop.app/Contents/MacOS/VoxLockDesktop"
+          for args in (["--smoke-test", "--no-tray"], ["--smoke-audio"]):
+              subprocess.run([exe, *args], check=True, timeout=60)
+          PY
+      - name: Check single GUI instance and blocked downloader
+        run: |
+          python - <<'PY'
+          import os, subprocess, tempfile, time
+          from pathlib import Path
+          exe = str(Path("dist/VoxLockDesktop.app/Contents/MacOS/VoxLockDesktop").resolve())
+          first = subprocess.Popen([exe, "--smoke-test", "--no-tray", "--smoke-duration-ms", "25000"])
+          lock = Path.home() / "Library/Application Support/VoxLockDesktop/voxlock-desktop.lock"
+          try:
+              for _ in range(150):
+                  if lock.is_file(): break
+                  time.sleep(.1)
+              assert lock.is_file(), "No GUI instance lock"
+              subprocess.run([exe, "--smoke-test", "--no-tray", "--smoke-duration-ms", "25000"], check=True, timeout=8)
+              assert first.poll() is None
+          finally:
+              if first.poll() is None: first.terminate()
+              try: first.wait(timeout=5)
+              except subprocess.TimeoutExpired: first.kill(); first.wait()
+          with tempfile.TemporaryDirectory() as directory:
+              env = dict(os.environ, VOXLOCK_MODEL_DIR=directory, HTTPS_PROXY="http://127.0.0.1:1", https_proxy="http://127.0.0.1:1", HTTP_PROXY="http://127.0.0.1:1", NO_PROXY="", no_proxy="")
+              result = subprocess.run([exe, "--download-model"], env=env, timeout=40)
+              assert result.returncode == 2, result.returncode
+              assert (Path(directory) / ".last-download-error.txt").is_file()
+          PY
+      - name: Download real pinned weights and run frozen ONNX inference
+        # The temporary models are for verification only, never part of the DMG.
+        run: |
+          python - <<'PY'
+          import os, subprocess, tempfile
+          from pathlib import Path
+          exe = str(Path("dist/VoxLockDesktop.app/Contents/MacOS/VoxLockDesktop").resolve())
+          with tempfile.TemporaryDirectory() as directory:
+              env = dict(os.environ, VOXLOCK_MODEL_DIR=directory)
+              subprocess.run([exe, "--download-model"], env=env, check=True, timeout=150)
+              subprocess.run([exe, "--smoke-model"], env=env, check=True, timeout=90)
+          PY
+      - name: Build DMG and checksum
+        run: bash packaging/macos/build_dmg.sh
+      - name: Mount DMG and test installed copy
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          set -euo pipefail
+          mount="$(mktemp -d)"
+          install="$(mktemp -d)"
+          cleanup() { hdiutil detach "$mount" -force >/dev/null 2>&1 || true; rm -rf "$mount" "$install"; }
+          trap cleanup EXIT
+          hdiutil attach release/*.dmg -readonly -nobrowse -mountpoint "$mount"
+          ditto "$mount/VoxLockDesktop.app" "$install/VoxLockDesktop.app"
+          codesign --verify --deep --strict "$install/VoxLockDesktop.app"
+          python - "$install/VoxLockDesktop.app/Contents/MacOS/VoxLockDesktop" <<'PY'
+          import subprocess, sys
+          subprocess.run([sys.argv[1], "--smoke-test", "--no-tray"], check=True, timeout=60)
+          subprocess.run([sys.argv[1], "--smoke-audio"], check=True, timeout=30)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxlock-desktop-macos-${{ matrix.arch }}
+          path: |
+            release/*.dmg
+            release/SHA256SUMS-macos-*.txt
+          if-no-files-found: error
+          retention-days: 30

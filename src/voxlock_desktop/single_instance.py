@@ -1,4 +1,4 @@
-"""Per-user single-instance guard for the GUI on Linux and Windows.
+"""Per-user single-instance guard for the GUI on Linux, Windows and macOS.
 
 QLockFile owns the lifetime of the app. A local Qt socket merely signals the
 existing window to be raised; failures in this optional IPC never let a second

@@ -24,6 +24,8 @@ def main() -> None:
                         help="Disable the system tray while diagnosing UI issues")
     parser.add_argument("--smoke-test", action="store_true",
                         help="Create and close the window automatically (packaging check)")
+    parser.add_argument("--smoke-audio", action="store_true",
+                        help="Check packaged audio backend imports and enumeration")
     parser.add_argument("--smoke-model", action="store_true",
                         help="Validate and load existing ONNX models without starting the GUI")
     parser.add_argument("--download-model", action="store_true",
@@ -38,7 +40,7 @@ def main() -> None:
     # launching a second copy would briefly open the same rotating file from
     # two Windows processes and risk rotation conflicts. CLI-only operations
     # are independent of the GUI lock and do not write persistent logs.
-    if args.download_model or args.smoke_model:
+    if args.download_model or args.smoke_model or args.smoke_audio:
         configure_logging(debug=args.debug, enabled=False)
     if args.download_model:
         from pathlib import Path
@@ -58,12 +60,38 @@ def main() -> None:
             except OSError:
                 logger.warning("Could not write download failure marker: %s", marker)
             raise SystemExit(2) from exc
+    if args.smoke_audio:
+        from .devices import list_inputs, list_outputs, is_macos
+        if is_macos():
+            from .macos_permissions import microphone_status
+            status = microphone_status()
+            if status not in {"granted", "undetermined", "denied"}:
+                raise RuntimeError("Unexpected AVFoundation authorization status")
+            import sounddevice as sd
+            if not any(item["name"].casefold() == "core audio" for item in sd.query_hostapis()):
+                raise RuntimeError("Packaged PortAudio has no Core Audio backend")
+            if sys.stdout is not None:
+                print(f"AVFoundation authorization status: {status}", flush=True)
+        inputs, outputs = list_inputs(), list_outputs()
+        if sys.stdout is not None:
+            print(f"Audio backend ready: {len(inputs)} inputs, {len(outputs)} virtual outputs", flush=True)
+        return
     if args.smoke_model:
         try:
             model_dir = require_local_model()
             import voxlock
-            voxlock.VoxLock(model_dir=str(model_dir), precision="int8", threads=1)
+            model = voxlock.VoxLock(model_dir=str(model_dir), precision="int8", threads=1)
+            # Exercise both ONNX sessions with synthetic audio; no microphone.
+            import numpy as np
+            t = np.arange(4 * 16000, dtype=np.float32) / 16000
+            sample = (0.1 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+            stream = model.stream(sample)
+            result = stream.push(sample[:16000])
+            if not np.all(np.isfinite(result)) or not len(result):
+                raise RuntimeError("Model inference smoke test returned invalid audio")
             logger.info("Offline ONNX model loaded successfully: %s", model_dir)
+            if sys.stdout is not None:
+                print(f"ONNX inference smoke passed: {len(result)} finite samples", flush=True)
             return
         except Exception:
             logger.exception("Offline ONNX model startup failed")

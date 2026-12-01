@@ -24,7 +24,8 @@ ONNX files manually, delete the existing manifest as well.
 Typical install locations:
 - Windows: `%LOCALAPPDATA%\Programs\VoxLock Desktop\models\voxlock-v2-int8\`
 - Debian (installed .deb): `~/.local/share/voxlock-desktop/models/voxlock-v2-int8/`
-- Source checkout: `<repository>/models/voxlock-v2-int8/`
+- macOS (including source runs): `~/Library/Application Support/VoxLockDesktop/models/voxlock-v2-int8/`
+- Source checkout (Linux/Windows): `<repository>/models/voxlock-v2-int8/`
 
 **Why Linux differs:** `/opt/voxlock-desktop` is root-owned when installed
 via APT. Downloads must not require `sudo` or change the program directory

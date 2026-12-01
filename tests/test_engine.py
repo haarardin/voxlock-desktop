@@ -75,3 +75,31 @@ def test_enrolled_stream_outputs_only_model_audio_and_cleans_up(monkeypatch):
     assert instances[0].outputs, "playback writer did not run"
     assert all(np.all(x == 0) for x in instances[0].outputs)
     assert worker.cancelled.is_set()
+
+
+def test_output_failure_preserves_cause_when_reader_is_cancelled(monkeypatch):
+    import threading
+    wake = threading.Event()
+
+    class Session:
+        def open(self): pass
+        def read(self):
+            if wake.wait(2):
+                raise RuntimeError("Audio capture cancelled.")
+            raise TimeoutError("test timed out waiting for output failure")
+        def write(self, audio):
+            raise RuntimeError("BlackHole playback stopped")
+        def abort_capture(self):
+            wake.set()
+        def close(self): pass
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(live=lambda: object())))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", None)
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert errors == ["BlackHole playback stopped"]
+    assert worker.cancelled.is_set()

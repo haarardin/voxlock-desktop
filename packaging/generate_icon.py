@@ -25,9 +25,12 @@ def main():
     draw.rounded_rectangle((94, 210, 162, 222), radius=6, fill="#92ffdc")
     draw.line((48, 91, 48, 155), fill="#3b6878", width=6)
     draw.line((208, 91, 208, 155), fill="#3b6878", width=6)
-    image.save(path, format="ICO", sizes=[(16, 16), (24, 24), (32, 32),
-                                          (48, 48), (64, 64), (128, 128),
-                                          (256, 256)])
+    if path.suffix.lower() == ".icns":
+        image.resize((1024, 1024), Image.Resampling.LANCZOS).save(path, format="ICNS")
+    else:
+        image.save(path, format="ICO", sizes=[(16, 16), (24, 24), (32, 32),
+                                              (48, 48), (64, 64), (128, 128),
+                                              (256, 256)])
     print("Created", path)
 
 
