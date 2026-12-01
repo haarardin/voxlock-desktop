@@ -63,7 +63,8 @@ the build. Install a virtual audio driver separately:
 2. Open it and drag VoxLockDesktop.app into Applications.
 3. Install [BlackHole 2ch](https://existential.audio/blackhole/) (or
    `brew install --cask blackhole-2ch` if you already use Homebrew).
-4. Launch VoxLock and allow microphone access when requested. If denied, open
+4. Launch VoxLock and allow microphone access when requested via Apple's
+   native AVFoundation authorization API. If denied, open
    System Settings > Privacy & Security > Microphone and enable VoxLock Desktop.
 5. Select the built-in or USB microphone as input and **BlackHole 2ch** as output.
    In Discord/Zoom/Teams/etc., select **BlackHole 2ch** as the microphone.

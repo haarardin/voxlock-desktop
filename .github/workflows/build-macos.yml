@@ -41,7 +41,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install . 'pyinstaller>=6.15,<7' pillow
-          python -c "import platform, onnxruntime, sounddevice; assert platform.machine() == '${{ matrix.arch }}'; print(platform.machine(), onnxruntime.__version__); print(sounddevice.query_hostapis())"
+          python -c "import platform, onnxruntime, sounddevice, AVFoundation; assert platform.machine() == '${{ matrix.arch }}'; print(platform.machine(), onnxruntime.__version__); print(sounddevice.query_hostapis())"
       - name: Build signed application bundle
         run: |
           python packaging/generate_icon.py --out build/icons/voxlock.icns
@@ -49,8 +49,8 @@ jobs:
           codesign --verify --deep --strict dist/VoxLockDesktop.app
           /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' dist/VoxLockDesktop.app/Contents/Info.plist
           file dist/VoxLockDesktop.app/Contents/MacOS/VoxLockDesktop
-          find dist/VoxLockDesktop.app -iname '*microphone*.dylib' -print | grep -q .
           find dist/VoxLockDesktop.app -iname 'libqcocoa.dylib' -print | grep -q .
+          test "$(lipo -archs dist/VoxLockDesktop.app/Contents/MacOS/VoxLockDesktop)" = "${{ matrix.arch }}"
       - name: Frozen GUI and Core Audio smoke
         run: |
           python - <<'PY'

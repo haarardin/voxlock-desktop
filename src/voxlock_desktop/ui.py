@@ -7,7 +7,7 @@ import logging
 import platform
 import sys
 
-from PySide6.QtCore import Qt, QSettings, QUrl, QRectF, QMicrophonePermission
+from PySide6.QtCore import Qt, QSettings, QUrl, QRectF, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from .devices import is_linux, is_macos, is_windows, list_inputs, list_outputs
 from .engine import EnrollmentWorker, IsolationWorker, data_directory, profile_file
 from .model_store import local_model_directory
+from . import macos_permissions
 from .logging_setup import (
     LOGGING_SETTING_KEY, configure_logging, delete_saved_logs,
     is_diagnostic_logging_enabled, log_file,
@@ -103,6 +104,8 @@ class LevelGraph(QWidget):
 
 
 class MainWindow(QMainWindow):
+    microphone_permission_result = Signal(bool)
+
     def __init__(self, enable_tray: bool = True, debug_logging: bool = False):
         super().__init__()
         self.settings = QSettings("VoxLock", "VoxLockDesktop")
@@ -112,6 +115,9 @@ class MainWindow(QMainWindow):
         self.preview_paths: tuple[str, str] | None = None
         self._quit_requested = False
         self._microphone_permission_pending = False
+        self.microphone_permission_result.connect(
+            self._microphone_permission_finished, Qt.ConnectionType.QueuedConnection
+        )
         self._startup_in_progress = False
         self._last_processing_error = None
         self.enable_tray = enable_tray
@@ -557,32 +563,29 @@ class MainWindow(QMainWindow):
             )
 
     def _microphone_permission_granted(self):
-        # Qt requires a bundled GUI for explicit macOS permission requests.
-        # Source runs use the hosting terminal's normal OS permission flow.
         if not is_macos() or not getattr(sys, "frozen", False):
             return True
-        app = QApplication.instance()
-        permission = QMicrophonePermission()
-        status = app.checkPermission(permission)
-        if status == Qt.PermissionStatus.Granted:
-            return True
-        if status == Qt.PermissionStatus.Undetermined:
-            if not self._microphone_permission_pending:
-                self._microphone_permission_pending = True
-                self.notify("Allow microphone access in the macOS permission prompt, then try again.")
-                try:
-                    app.requestPermission(permission, self, self._microphone_permission_finished)
-                except Exception as exc:
-                    self._microphone_permission_pending = False
-                    self.notify(f"Could not request microphone access: {exc}", error=True)
-        else:
-            self.notify("Microphone access denied. Enable VoxLock Desktop in System Settings > Privacy & Security > Microphone.", error=True)
+        try:
+            status = macos_permissions.microphone_status()
+            if status == "granted":
+                return True
+            if status == "undetermined":
+                if not self._microphone_permission_pending:
+                    self._microphone_permission_pending = True
+                    self.notify("Allow microphone access in the macOS permission prompt, then try again.")
+                    macos_permissions.request_microphone(self.microphone_permission_result.emit)
+            else:
+                self.notify("Microphone access denied. Enable VoxLock Desktop in System Settings > Privacy & Security > Microphone.", error=True)
+        except Exception as exc:
+            self._microphone_permission_pending = False
+            self.notify(f"Could not request microphone access: {exc}", error=True)
         return False
 
-    def _microphone_permission_finished(self, permission):
+    @Slot(bool)
+    def _microphone_permission_finished(self, granted):
         self._microphone_permission_pending = False
         if not self._quit_requested:
-            if permission.status() == Qt.PermissionStatus.Granted:
+            if granted:
                 self.refresh_devices()
                 self.notify("Microphone access granted. Click Record or Start Isolation again.")
             else:

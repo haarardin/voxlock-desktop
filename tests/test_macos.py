@@ -140,16 +140,9 @@ def test_mac_resampling_emits_fixed_model_frames_and_lost_output_fails(monkeypat
 
 
 def test_mac_permission_denied_blocks_capture_and_pending_request_is_unique(monkeypatch):
-    from PySide6.QtCore import Qt
     from voxlock_desktop import ui
     calls = []
-
-    class PermissionHost:
-        status = Qt.PermissionStatus.Denied
-        def checkPermission(self, permission):
-            return self.status
-        def requestPermission(self, permission, context, callback):
-            calls.append(callback)
+    statuses = ["denied"]
 
     class Window:
         _microphone_permission_pending = False
@@ -158,24 +151,64 @@ def test_mac_permission_denied_blocks_capture_and_pending_request_is_unique(monk
             calls.append(message)
         def refresh_devices(self):
             calls.append("refreshed")
-        def _microphone_permission_finished(self, permission):
-            ui.MainWindow._microphone_permission_finished(self, permission)
+        def _microphone_permission_finished(self, granted):
+            ui.MainWindow._microphone_permission_finished(self, granted)
 
-    host = PermissionHost()
     window = Window()
+    window.microphone_permission_result = SimpleNamespace(emit=window._microphone_permission_finished)
     monkeypatch.setattr(ui, "is_macos", lambda: True)
     monkeypatch.setattr(ui.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(ui, "QApplication", SimpleNamespace(instance=lambda: host))
+    monkeypatch.setattr(ui.macos_permissions, "microphone_status", lambda: statuses[0])
+    monkeypatch.setattr(ui.macos_permissions, "request_microphone", lambda callback: calls.append(callback))
     check = ui.MainWindow._microphone_permission_granted
     assert not check(window)
     assert "denied" in calls[-1]
-    host.status = Qt.PermissionStatus.Undetermined
+    statuses[0] = "undetermined"
     assert not check(window)
     assert not check(window)
     callbacks = [call for call in calls if callable(call)]
     assert len(callbacks) == 1
-    callbacks[0](SimpleNamespace(status=lambda: Qt.PermissionStatus.Granted))
+    callbacks[0](True)
     assert not window._microphone_permission_pending
     assert "refreshed" in calls
-    host.status = Qt.PermissionStatus.Granted
+    statuses[0] = "granted"
     assert check(window)
+
+
+def test_native_permission_maps_restricted_and_unknown_to_denied(monkeypatch):
+    from voxlock_desktop import macos_permissions
+    state = [3]
+    callbacks = []
+    fake = SimpleNamespace(
+        AVCaptureDevice=SimpleNamespace(
+            authorizationStatusForMediaType_=lambda media: state[0],
+            requestAccessForMediaType_completionHandler_=lambda media, cb: cb(1)),
+        AVMediaTypeAudio="audio",
+        AVAuthorizationStatusAuthorized=3,
+        AVAuthorizationStatusNotDetermined=0,
+    )
+    monkeypatch.setitem(sys.modules, "AVFoundation", fake)
+    for value, expected in [(0, "undetermined"), (1, "denied"), (2, "denied"),
+                            (3, "granted"), (99, "denied")]:
+        state[0] = value
+        assert macos_permissions.microphone_status() == expected
+    macos_permissions.request_microphone(callbacks.append)
+    assert callbacks == [True]
+
+
+def test_mac_permission_callback_is_queued_to_gui_thread(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from voxlock_desktop import ui
+    app = QApplication.instance() or QApplication([])
+    window = ui.MainWindow(enable_tray=False)
+    calls = []
+    monkeypatch.setattr(window, "refresh_devices", lambda: calls.append(threading.get_ident()))
+    main_thread = threading.get_ident()
+    worker = threading.Thread(target=lambda: window.microphone_permission_result.emit(True))
+    worker.start()
+    worker.join(1)
+    assert not calls
+    app.processEvents()
+    assert calls == [main_thread]
+    window.deleteLater()
+    app.processEvents()

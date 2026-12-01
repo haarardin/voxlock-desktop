@@ -151,7 +151,7 @@ def _macos_devices(direction: str) -> list[Device]:
         virtual = is_macos_virtual_output(item["name"])
         if direction == "output" and (not virtual or item["max_output_channels"] < 2):
             continue
-        if direction == "input" and virtual:
+        if direction == "input" and "blackhole" in item["name"].casefold():
             continue
         result.append(Device(str(index), f"{item['name']}  [Core Audio]"))
     return result
@@ -454,7 +454,7 @@ class MacOSSession:
         source = sd.query_devices(self.microphone)
         if (hostapis[source["hostapi"]]["name"].casefold() != "core audio"
                 or source["max_input_channels"] < 1
-                or is_macos_virtual_output(source["name"])):
+                or "blackhole" in source["name"].casefold()):
             raise RuntimeError("Select a real Core Audio microphone, not BlackHole.")
         target = None
         if self.output is not None:
@@ -477,6 +477,8 @@ class MacOSSession:
                 callback=self._capture_callback,
             )
             self.capture.start()
+            if self._stopped.is_set():
+                raise RuntimeError("Audio startup cancelled.")
             if target is not None:
                 self.output_rate = int(round(target["default_samplerate"]))
                 self.from_model = (soxr.ResampleStream(SAMPLE_RATE, self.output_rate, 1,
@@ -488,6 +490,8 @@ class MacOSSession:
                     callback=self._playback_callback,
                 )
                 self.playback.start()
+            if self._stopped.is_set():
+                raise RuntimeError("Audio startup cancelled.")
         except Exception as exc:
             self.close()
             raise RuntimeError(
@@ -509,6 +513,8 @@ class MacOSSession:
             try:
                 pcm = self._input.get(timeout=min(remaining, 0.1))
             except Empty:
+                if self.capture is not None and not self.capture.active and not self._stopped.is_set():
+                    raise RuntimeError("Core Audio microphone stopped. Reconnect the microphone and check permissions.")
                 continue
             data = self.to_model.resample_chunk(pcm) if self.to_model else pcm
             self._pending_input = np.concatenate((self._pending_input, data))

@@ -63,6 +63,10 @@ def main() -> None:
     if args.smoke_audio:
         from .devices import list_inputs, list_outputs, is_macos
         if is_macos():
+            from .macos_permissions import microphone_status
+            status = microphone_status()
+            if status not in {"granted", "undetermined", "denied"}:
+                raise RuntimeError("Unexpected AVFoundation authorization status")
             import sounddevice as sd
             if not any(item["name"].casefold() == "core audio" for item in sd.query_hostapis()):
                 raise RuntimeError("Packaged PortAudio has no Core Audio backend")
