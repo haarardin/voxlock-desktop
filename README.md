@@ -57,7 +57,12 @@ The target is macOS 14 or newer; actual minimum-version and hardware validation
 are pending. No Rosetta, Python installation or Homebrew is required to run the
 packaged app. Intel uses ONNX Runtime 1.23.0 because recent releases do not
 provide Intel macOS wheels; real model-load and synthetic inference tests gate
-the build. Install a virtual audio driver separately:
+the build. Intel also pins the complete PyObjC AVFoundation dependency
+family to 11.1: PyObjC 13.1 fails importing CoreMedia on the Intel runner
+due to its unresolved Swift CoreMedia library. Apple Silicon keeps the
+previously passing dependency range. The Intel workaround must pass the
+native import and frozen-app smoke tests before the installer is accepted.
+Install a virtual audio driver separately:
 
 1. Download the matching DMG from the [macOS CI workflow](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-macos.yml).
 2. Open it and drag VoxLockDesktop.app into Applications.
