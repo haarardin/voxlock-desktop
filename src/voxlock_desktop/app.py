@@ -70,8 +70,11 @@ def main() -> None:
             import sounddevice as sd
             if not any(item["name"].casefold() == "core audio" for item in sd.query_hostapis()):
                 raise RuntimeError("Packaged PortAudio has no Core Audio backend")
-        list_inputs()
-        list_outputs()
+            if sys.stdout is not None:
+                print(f"AVFoundation authorization status: {status}", flush=True)
+        inputs, outputs = list_inputs(), list_outputs()
+        if sys.stdout is not None:
+            print(f"Audio backend ready: {len(inputs)} inputs, {len(outputs)} virtual outputs", flush=True)
         return
     if args.smoke_model:
         try:
@@ -87,6 +90,8 @@ def main() -> None:
             if not np.all(np.isfinite(result)) or not len(result):
                 raise RuntimeError("Model inference smoke test returned invalid audio")
             logger.info("Offline ONNX model loaded successfully: %s", model_dir)
+            if sys.stdout is not None:
+                print(f"ONNX inference smoke passed: {len(result)} finite samples", flush=True)
             return
         except Exception:
             logger.exception("Offline ONNX model startup failed")

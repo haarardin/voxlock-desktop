@@ -212,3 +212,19 @@ def test_mac_permission_callback_is_queued_to_gui_thread(monkeypatch):
     assert calls == [main_thread]
     window.deleteLater()
     app.processEvents()
+
+
+def test_native_quit_menu_routes_through_worker_shutdown(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QAction
+    from voxlock_desktop import ui
+    app = QApplication.instance() or QApplication([])
+    calls = []
+    monkeypatch.setattr(ui, "is_macos", lambda: True)
+    monkeypatch.setattr(ui.MainWindow, "quit_app", lambda self: calls.append("quit"))
+    window = ui.MainWindow(enable_tray=False)
+    assert window.native_quit_action.menuRole() == QAction.MenuRole.QuitRole
+    window.native_quit_action.trigger()
+    assert calls == ["quit"]
+    window.deleteLater()
+    app.processEvents()

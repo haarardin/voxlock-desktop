@@ -378,7 +378,9 @@ class IsolationWorker(QThread):
         except Exception as exc:
             if not self.cancelled.is_set() or self._writer_error:
                 logger.exception("VoxLock processing stopped with an error")
-                self.error.emit(str(exc))
+                # On output failure, abort_capture wakes the reader with a
+                # cancellation error. Preserve the actual output failure.
+                self.error.emit(self._writer_error or str(exc))
         finally:
             self.cancelled.set()
             if self.session:

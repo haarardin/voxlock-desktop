@@ -8,7 +8,7 @@ import platform
 import sys
 
 from PySide6.QtCore import Qt, QSettings, QUrl, QRectF, Signal, Slot
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QPainter, QPen
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QPainter, QPen, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
@@ -126,6 +126,8 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(950, 690)
         self.setStyleSheet(QSS)
         self._build()
+        if is_macos():
+            self._configure_native_menu()
         self._configure_tray()
         self.refresh_devices()
         self.refresh_profile()
@@ -471,6 +473,16 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentIndex(index)
         for i, item in enumerate(self.nav_buttons):
             item.setChecked(i == index)
+
+    def _configure_native_menu(self):
+        # Route Cmd+Q and the native application menu through the worker
+        # cancellation path, not directly through QApplication.quit().
+        menu = self.menuBar().addMenu("VoxLock Desktop")
+        self.native_quit_action = QAction("Quit VoxLock Desktop", self)
+        self.native_quit_action.setMenuRole(QAction.MenuRole.QuitRole)
+        self.native_quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        self.native_quit_action.triggered.connect(self.quit_app)
+        menu.addAction(self.native_quit_action)
 
     def _configure_tray(self):
         self.tray = None
