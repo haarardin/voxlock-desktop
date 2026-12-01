@@ -57,11 +57,16 @@ def _download_one(directory: Path, name: str, remote: str) -> tuple[str, int]:
     start = time.monotonic()
     try:
         req = Request(url, headers={"User-Agent": "VoxLockDesktop/0.0.3"})
-        options = {}
-        if sys.platform == "darwin":
-            import certifi
-            options["context"] = ssl.create_default_context(cafile=certifi.where())
-        with os.fdopen(fd, "wb") as file, urlopen(req, timeout=SOCKET_TIMEOUT, **options) as response:
+        # Open the descriptor before creating the TLS context so even a
+        # certificate-loading error cannot leak an open temporary file.
+        def open_response():
+            options = {}
+            if sys.platform == "darwin":
+                import certifi
+                options["context"] = ssl.create_default_context(cafile=certifi.where())
+            return urlopen(req, timeout=SOCKET_TIMEOUT, **options)
+
+        with os.fdopen(fd, "wb") as file, open_response() as response:
             if not response.url.lower().startswith("https://"):
                 raise RuntimeError("Model download redirected to a non-HTTPS URL")
             expected = response.headers.get("Content-Length")

@@ -409,6 +409,7 @@ class MacOSSession:
         self._output = Queue(maxsize=12)
         self._stopped = Event()
         self._pending_output = np.empty(0, dtype=np.float32)
+        self._pending_input = np.empty(0, dtype=np.float32)
 
     @staticmethod
     def _enqueue_latest(queue, data):
@@ -498,6 +499,10 @@ class MacOSSession:
         from queue import Empty
         deadline = time.monotonic() + 4
         while not self._stopped.is_set():
+            if len(self._pending_input) >= BLOCK:
+                result = self._pending_input[:BLOCK].copy()
+                self._pending_input = self._pending_input[BLOCK:]
+                return result
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("No Core Audio microphone frames for 4s. Check microphone permission and connection.")
@@ -505,7 +510,8 @@ class MacOSSession:
                 pcm = self._input.get(timeout=min(remaining, 0.1))
             except Empty:
                 continue
-            return self.to_model.resample_chunk(pcm) if self.to_model else pcm
+            data = self.to_model.resample_chunk(pcm) if self.to_model else pcm
+            self._pending_input = np.concatenate((self._pending_input, data))
         raise RuntimeError("Audio capture cancelled.")
 
     def write(self, pcm):
@@ -513,6 +519,8 @@ class MacOSSession:
             raise RuntimeError("No BlackHole 2ch playback stream.")
         if self._stopped.is_set():
             return
+        if not self.playback.active:
+            raise RuntimeError("BlackHole playback stopped. Check Audio MIDI Setup and reconnect the device.")
         data = self.from_model.resample_chunk(pcm) if self.from_model else pcm
         if len(data):
             self._enqueue_latest(self._output, np.asarray(data, dtype=np.float32).copy())

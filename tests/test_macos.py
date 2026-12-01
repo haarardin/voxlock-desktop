@@ -23,9 +23,12 @@ def mock_core_audio(monkeypatch):
         def __init__(self, **kwargs):
             self.kwargs = kwargs
             self.closed = False
-        def start(self): pass
-        def abort(self): pass
-        def close(self): self.closed = True
+            self.active = False
+        def start(self): self.active = True
+        def abort(self): self.active = False
+        def close(self):
+            self.closed = True
+            self.active = False
     fake = SimpleNamespace(query_devices=lambda index=None: items if index is None else items[index],
                            query_hostapis=lambda: [{"name": "Core Audio"}],
                            InputStream=Stream, OutputStream=Stream)
@@ -109,3 +112,70 @@ def test_mac_native_paths_outside_application(monkeypatch, tmp_path):
     monkeypatch.setattr(logging_setup.sys, "platform", "darwin")
     if logging_setup.os.name != "nt":
         assert logging_setup.log_file() == tmp_path / "Library/Logs/VoxLockDesktop/voxlock-desktop.log"
+
+
+def test_mac_resampling_emits_fixed_model_frames_and_lost_output_fails(monkeypatch):
+    fake = mock_core_audio(monkeypatch)
+    original_query = fake.query_devices
+    def query(index=None):
+        value = original_query(index)
+        if index is None:
+            return [dict(item, default_samplerate=48000) for item in value]
+        return dict(value, default_samplerate=48000)
+    fake.query_devices = query
+    session = devices.make_session("0", "2")
+    session.open()
+    try:
+        # Fixed-size native blocks, with streaming resampler startup delay.
+        for _ in range(4):
+            session._capture_callback(np.ones((1920, 1), dtype=np.float32)*.1,
+                                      1920, None, None)
+        assert session.read().shape == (devices.BLOCK,)
+        assert session.read().shape == (devices.BLOCK,)
+        session.playback.active = False
+        with pytest.raises(RuntimeError, match="BlackHole playback stopped"):
+            session.write(np.zeros(devices.BLOCK, dtype=np.float32))
+    finally:
+        session.close()
+
+
+def test_mac_permission_denied_blocks_capture_and_pending_request_is_unique(monkeypatch):
+    from PySide6.QtCore import Qt
+    from voxlock_desktop import ui
+    calls = []
+
+    class PermissionHost:
+        status = Qt.PermissionStatus.Denied
+        def checkPermission(self, permission):
+            return self.status
+        def requestPermission(self, permission, context, callback):
+            calls.append(callback)
+
+    class Window:
+        _microphone_permission_pending = False
+        _quit_requested = False
+        def notify(self, message, **kwargs):
+            calls.append(message)
+        def refresh_devices(self):
+            calls.append("refreshed")
+        def _microphone_permission_finished(self, permission):
+            ui.MainWindow._microphone_permission_finished(self, permission)
+
+    host = PermissionHost()
+    window = Window()
+    monkeypatch.setattr(ui, "is_macos", lambda: True)
+    monkeypatch.setattr(ui.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(ui, "QApplication", SimpleNamespace(instance=lambda: host))
+    check = ui.MainWindow._microphone_permission_granted
+    assert not check(window)
+    assert "denied" in calls[-1]
+    host.status = Qt.PermissionStatus.Undetermined
+    assert not check(window)
+    assert not check(window)
+    callbacks = [call for call in calls if callable(call)]
+    assert len(callbacks) == 1
+    callbacks[0](SimpleNamespace(status=lambda: Qt.PermissionStatus.Granted))
+    assert not window._microphone_permission_pending
+    assert "refreshed" in calls
+    host.status = Qt.PermissionStatus.Granted
+    assert check(window)

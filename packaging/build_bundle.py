@@ -54,6 +54,15 @@ def main():
                         "--target-architecture", platform.machine(),
                         "--collect-data", "certifi",
                         "--hidden-import", "PySide6.QtMultimedia"])
+        # PyInstaller's Qt module hooks may omit the separate permission
+        # plugin. Include only microphone permission, not camera/location.
+        import PySide6
+        permissions = Path(PySide6.__file__).parent / "Qt" / "plugins" / "permissions"
+        plugins = list(permissions.glob("*microphone*.dylib"))
+        if not plugins:
+            parser.error(f"Missing Qt microphone permission plugin in {permissions}")
+        for plugin in plugins:
+            command.extend(["--add-binary", f"{plugin}:PySide6/Qt/plugins/permissions"])
     elif platform.system() != "Linux":
         parser.error("Linux bundles must be built on Linux.")
 

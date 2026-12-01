@@ -49,6 +49,8 @@ jobs:
           codesign --verify --deep --strict dist/VoxLockDesktop.app
           /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' dist/VoxLockDesktop.app/Contents/Info.plist
           file dist/VoxLockDesktop.app/Contents/MacOS/VoxLockDesktop
+          find dist/VoxLockDesktop.app -iname '*microphone*.dylib' -print | grep -q .
+          find dist/VoxLockDesktop.app -iname 'libqcocoa.dylib' -print | grep -q .
       - name: Frozen GUI and Core Audio smoke
         run: |
           python - <<'PY'
@@ -97,6 +99,8 @@ jobs:
       - name: Build DMG and checksum
         run: bash packaging/macos/build_dmg.sh
       - name: Mount DMG and test installed copy
+        env:
+          QT_QPA_PLATFORM: cocoa
         run: |
           set -euo pipefail
           mount="$(mktemp -d)"
