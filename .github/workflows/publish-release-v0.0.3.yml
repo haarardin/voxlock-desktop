@@ -1,0 +1,56 @@
+name: Publish VoxLock Desktop v0.0.3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-release-v0.0.3.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-voxlock-v0.0.3
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TARGET: 0b9bbb860230d0189b08c247d0da7a08f68a8011
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0b9bbb860230d0189b08c247d0da7a08f68a8011
+      - name: Verify tested source and download release assets
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          test "$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')" = 0.0.3
+          for id in 46674860234 46674859446 46674859556; do
+            gh api "repos/$GH_REPO/actions/runs/$id" | jq -e --arg sha "$TARGET" '.head_sha == $sha and .head_branch == "main" and .conclusion == "success"'
+          done
+          mkdir release-files
+          gh run download 46674860234 -n voxlock-desktop-debian-amd64 -D release-files
+          gh run download 46674860234 -n voxlock-desktop-windows-x64 -D release-files
+          gh run download 46674859556 -n voxlock-desktop-macos-arm64 -D release-files
+          gh run download 46674859556 -n voxlock-desktop-macos-x86_64 -D release-files
+          cd release-files
+          for f in voxlock-desktop_0.0.3-1_amd64.deb VoxLockDesktop-0.0.3-windows-x64-setup.exe VoxLockDesktop-0.0.3-macos-arm64.dmg VoxLockDesktop-0.0.3-macos-x86_64.dmg; do
+            test -s "$f"
+          done
+          for f in SHA256SUMS-deb.txt SHA256SUMS-windows.txt SHA256SUMS-macos-arm64.txt SHA256SUMS-macos-x86_64.txt; do
+            sha256sum -c "$f"
+          done
+      - name: Publish verified release
+        run: |
+          set -euo pipefail
+          if gh release view v0.0.3 >/dev/null 2>&1; then
+            echo "Release already exists; refusing overwrite"
+            exit 1
+          fi
+          existing="$(gh api "repos/$GH_REPO/git/ref/tags/v0.0.3" 2>/dev/null | jq -r '.object.sha // empty' || true)"
+          test -z "$existing" || test "$existing" = "$TARGET"
+          gh release create v0.0.3 --draft --target "$TARGET" --title "VoxLock Desktop v0.0.3" --notes "Adds experimental native macOS support for Apple Silicon and Intel, Core Audio and AVFoundation microphone authorization, BlackHole 2ch routing, and native DMG installers. Windows and Debian remain supported. All three CI workflows passed on the release commit. Install BlackHole 2ch separately on macOS (https://existential.audio/blackhole/). macOS apps are ad-hoc signed, not notarized. Physical microphone and BlackHole routing on real MacBooks remain unverified; macOS 14+ is the target, not a validated minimum."
+          gh release upload v0.0.3 release-files/voxlock-desktop_0.0.3-1_amd64.deb release-files/VoxLockDesktop-0.0.3-windows-x64-setup.exe release-files/VoxLockDesktop-0.0.3-macos-arm64.dmg release-files/VoxLockDesktop-0.0.3-macos-x86_64.dmg release-files/SHA256SUMS-*.txt
+          gh release view v0.0.3 --json assets --jq '.assets | length' | grep -x 8
+          gh release edit v0.0.3 --draft=false --latest
