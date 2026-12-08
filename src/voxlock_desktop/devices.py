@@ -371,6 +371,11 @@ class WindowsSession:
             if time.monotonic() >= deadline:
                 raise TimeoutError("Windows resampler did not produce a complete audio block")
             pcm, overflow = self.capture.read(frames)
+            if overflow:
+                # The missing sample count is unknown. Do not silently join
+                # discontinuous capture into a stateful speaker model.
+                self._pending_input = np.empty(0, dtype=np.float32)
+                raise RuntimeError("Windows microphone input overflow; restart isolation or enrollment.")
             raw = np.frombuffer(pcm, dtype="<f4")
             data = self.to_model.resample_chunk(raw) if self.to_model else raw
             self._pending_input = np.concatenate((self._pending_input, data))

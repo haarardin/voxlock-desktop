@@ -4,6 +4,7 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from voxlock_desktop import engine
 
@@ -214,3 +215,151 @@ def test_balanced_comparison_is_aligned_and_excludes_pre_request_audio(monkeypat
     assert len(raw) == len(clean) == 5 * engine.SAMPLE_RATE
     np.testing.assert_array_equal(raw[:engine.BLOCK], np.full(engine.BLOCK, .106, np.float32))
     np.testing.assert_array_equal(clean, raw * .5)
+
+
+def test_continuous_comparison_is_aligned_with_variable_model_output(monkeypatch):
+    recorded = []
+    count = 5 * engine.SAMPLE_RATE // engine.BLOCK
+    start = 6
+
+    class Session:
+        index = 0
+        def open(self): pass
+        def read(self):
+            if self.index == start:
+                worker.request_preview()
+            if self.index >= start + count + 1:
+                raise RuntimeError("test end")
+            pcm = np.full(engine.BLOCK, .1 + self.index / 1000, np.float32)
+            self.index += 1
+            return pcm
+        def write(self, pcm): pass
+        def abort_capture(self): pass
+        def close(self): pass
+
+    class Model:
+        def __init__(self):
+            self.tail = np.empty(0, np.float32)
+        def push(self, pcm):
+            data = np.concatenate((self.tail, pcm * .5))
+            self.tail = data[-384:].copy()
+            return data[:-384]
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(stream=lambda sample: Model()),
+        load_audio=lambda path: np.ones(3 * engine.SAMPLE_RATE, np.float32)))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", "profile.wav")
+    monkeypatch.setattr(worker, "_save_preview",
+                        lambda raw, clean: recorded.append((np.concatenate(raw), np.concatenate(clean))))
+    worker.run()
+    assert len(recorded) == 1
+    raw, clean = recorded[0]
+    assert len(raw) == len(clean) == 5 * engine.SAMPLE_RATE
+    np.testing.assert_array_equal(raw[:engine.BLOCK], np.full(engine.BLOCK, .106, np.float32))
+    np.testing.assert_array_equal(clean, raw * .5)
+
+
+@pytest.mark.parametrize("bad_output", [
+    np.full(engine.BLOCK, np.nan, np.float32),
+    np.ones((2, engine.BLOCK), np.float32),
+    np.ones(engine.BLOCK + 1, np.float32),
+])
+def test_continuous_invalid_model_output_never_reaches_fifo(monkeypatch, bad_output):
+    class Session:
+        def open(self): pass
+        def read(self): return np.ones(engine.BLOCK, np.float32)
+        def write(self, pcm): pass
+        def abort_capture(self): pass
+        def close(self): pass
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(
+            stream=lambda sample: SimpleNamespace(push=lambda pcm: bad_output)),
+        load_audio=lambda path: np.ones(3 * engine.SAMPLE_RATE, np.float32)))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", "profile.wav")
+    errors, queued = [], []
+    worker.error.connect(errors.append)
+    monkeypatch.setattr(worker.fifo, "push", lambda pcm: queued.append(pcm))
+    worker.run()
+    assert len(errors) == 1
+    assert "Model returned" in errors[0]
+    assert not queued
+
+
+def test_stop_during_capture_does_not_run_inference(monkeypatch):
+    calls = []
+
+    class Session:
+        def open(self): pass
+        def read(self):
+            worker.stop()
+            return np.ones(engine.BLOCK, np.float32)
+        def write(self, pcm): pass
+        def abort_capture(self): pass
+        def close(self): pass
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(
+            stream=lambda sample: SimpleNamespace(push=lambda pcm: calls.append(pcm))),
+        load_audio=lambda path: np.ones(3 * engine.SAMPLE_RATE, np.float32)))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", "profile.wav")
+    worker.run()
+    assert not calls
+
+
+def test_output_failure_preserves_cause_when_read_returns_normally(monkeypatch):
+    import threading
+    wake = threading.Event()
+
+    class Session:
+        def open(self): pass
+        def read(self):
+            if not wake.wait(2):
+                raise TimeoutError("test timed out waiting for output failure")
+            return np.zeros(engine.BLOCK, np.float32)
+        def write(self, audio):
+            raise RuntimeError("Playback failed during capture")
+        def abort_capture(self):
+            wake.set()
+        def close(self): pass
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(live=lambda: object())))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", None)
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert errors == ["Playback failed during capture"]
+
+
+def test_stop_during_inference_discards_late_model_output(monkeypatch):
+    class Session:
+        def open(self): pass
+        def read(self): return np.ones(engine.BLOCK, np.float32)
+        def write(self, pcm): pass
+        def abort_capture(self): pass
+        def close(self): pass
+
+    def push(pcm):
+        worker.stop()
+        return pcm * .5
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(
+            stream=lambda sample: SimpleNamespace(push=push)),
+        load_audio=lambda path: np.ones(3 * engine.SAMPLE_RATE, np.float32)))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", "profile.wav")
+    queued = []
+    monkeypatch.setattr(worker.fifo, "push", lambda pcm: queued.append(pcm))
+    worker.run()
+    assert not queued

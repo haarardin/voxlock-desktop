@@ -320,9 +320,15 @@ wake count, active-step wall time and FIFO depth. A separate process CPU
 measurement uses process CPU time divided by elapsed time (100% means one
 fully utilized logical core); it includes the GUI and audio threads but not
 external audio-server processes. Model duty cycle is not CPU utilization.
-Balanced comparison WAVs cover the same requested five-second PCM interval
-by waiting for the delayed output tail; Continuous retains the original
-variable-length model output. Neither is an end-to-end device latency test.
+With a recorded voice profile, comparison WAVs in both Balanced and Maximum
+Quality cover the same requested five-second PCM interval. The worker waits
+for the delayed output tail and slices variable-length model output by its
+sample position. Automatic first-speaker mode retains its original comparison
+behavior; alignment is not guaranteed in that mode. Neither comparison is
+an end-to-end device latency test. Invalid model PCM stops processing instead
+of entering the playback FIFO. On Windows, a reported microphone input
+overflow stops processing rather than silently joining discontinuous audio;
+restart isolation or enrollment after resolving the capture overload.
 The VoxLock package is pinned to 1.3.1, the verified push/flush API version.
 No new model or native dependency is needed. The installer CI on all three
 operating systems tests the actual pinned model against a fixed-delay reference

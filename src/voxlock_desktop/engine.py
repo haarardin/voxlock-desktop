@@ -315,9 +315,10 @@ class IsolationWorker(QThread):
     def run(self):
         preview_raw: list[np.ndarray] = []
         preview_clean: list[np.ndarray] = []
-        preview_left = 0
-        preview_delay = 0
+        preview_start = None
+        preview_clean_samples = 0
         preview_count = 5 * SAMPLE_RATE // BLOCK
+        preview_samples = preview_count * BLOCK
         try:
             # Download is isolated in a killable child process with a hard
             # deadline. VoxLock itself never downloads or uses the HF cache.
@@ -358,16 +359,31 @@ class IsolationWorker(QThread):
                 "Windows": "VB-CABLE: choose CABLE Output as microphone",
             }[platform.system()])
             frames = 0
+            # Enrolled Stream.push returns a contiguous, variable-length prefix.
+            # The activity gate instead emits fixed blocks with leading silence.
+            output_cursor = -OUTPUT_DELAY_BLOCKS * BLOCK if gate else 0
             inference_wall_ms = 0.0
             active_steps = 0
             cpu_mark = time.process_time()
             wall_mark = time.monotonic()
             while not self.cancelled.is_set():
-                pcm = self.session.read()
+                pcm = np.asarray(self.session.read(), dtype=np.float32)
+                if self.cancelled.is_set():
+                    break
+                if pcm.shape != (BLOCK,) or not np.all(np.isfinite(pcm)):
+                    raise RuntimeError("Capture returned invalid mono PCM")
                 before_work = gate.active_blocks + gate.flushes if gate else 0
                 t0 = time.monotonic()
                 filtered = np.asarray(stream.push(pcm), dtype=np.float32)
                 elapsed_ms = (time.monotonic() - t0) * 1000
+                if self.cancelled.is_set():
+                    break
+                if filtered.ndim != 1 or not np.all(np.isfinite(filtered)):
+                    raise RuntimeError("Model returned invalid mono PCM")
+                input_start = frames * BLOCK
+                output_end = output_cursor + len(filtered)
+                if self.voice_sample and output_end > input_start + BLOCK:
+                    raise RuntimeError("Model returned audio beyond the captured timeline")
                 did_work = gate is None or gate.active_blocks + gate.flushes > before_work
                 if did_work:
                     inference_wall_ms += elapsed_ms
@@ -376,24 +392,37 @@ class IsolationWorker(QThread):
 
                 if self._preview_request.is_set():
                     self._preview_request.clear()
-                    preview_left = preview_count
-                    preview_delay = OUTPUT_DELAY_BLOCKS if gate else 0
+                    preview_start = input_start
+                    preview_clean_samples = 0
                     preview_raw, preview_clean = [], []
-                if preview_left:
-                    # Balanced's first three outputs refer to audio from before
-                    # the requested comparison. Skip those outputs and capture
-                    # the corresponding tail instead.
+                if preview_start is not None:
                     if len(preview_raw) < preview_count:
                         preview_raw.append(pcm.copy())
-                    if preview_delay:
-                        preview_delay -= 1
+                    if self.voice_sample:
+                        # Intersect the actual emitted PCM interval with the
+                        # requested input interval. This also handles partial
+                        # chunks and the gate's initial negative timeline.
+                        lo = max(preview_start, output_cursor)
+                        hi = min(preview_start + preview_samples, output_end)
+                        if hi > lo:
+                            piece = filtered[lo - output_cursor:hi - output_cursor].copy()
+                            preview_clean.append(piece)
+                            preview_clean_samples += len(piece)
+                        complete = (len(preview_raw) == preview_count
+                                    and preview_clean_samples == preview_samples)
                     else:
+                        # Automatic enrollment has no verified timeline
+                        # contract; preserve the legacy comparison behavior.
                         preview_clean.append(filtered.copy())
-                        preview_left -= 1
-                        if preview_left == 0:
-                            self._save_preview(preview_raw, preview_clean)
-                            preview_raw, preview_clean = [], []
+                        complete = len(preview_raw) == preview_count
+                    if complete:
+                        self._save_preview(preview_raw, preview_clean)
+                        preview_raw, preview_clean = [], []
+                        preview_start = None
+                    elif self.voice_sample and input_start >= preview_start + preview_samples + SAMPLE_RATE:
+                        raise RuntimeError("Model did not complete the comparison audio interval")
 
+                output_cursor = output_end
                 frames += 1
                 ui_interval = 15 if gate and gate.state == "sleep" else 3
                 if frames % ui_interval == 0:
@@ -415,6 +444,10 @@ class IsolationWorker(QThread):
                     active_steps = 0
                 if self._writer_error:
                     raise RuntimeError(self._writer_error)
+            # A playback failure can cancel capture/inference without causing
+            # read() itself to raise. Preserve its diagnostic on that path too.
+            if self._writer_error:
+                raise RuntimeError(self._writer_error)
         except Exception as exc:
             if not self.cancelled.is_set() or self._writer_error:
                 logger.exception("VoxLock processing stopped with an error")
@@ -438,8 +471,8 @@ class IsolationWorker(QThread):
         directory.mkdir(parents=True, exist_ok=True)
         source = np.concatenate(raw) if raw else np.empty(0, np.float32)
         target = np.concatenate(clean) if clean else np.empty(0, np.float32)
-        # Balanced comparisons are aligned by the fixed PCM timeline above.
-        # Continuous retains actual variable-length upstream model output.
+        # Enrolled comparisons are aligned by the actual model PCM timeline.
+        # Automatic enrollment retains its legacy variable-length output.
         raw_path = directory / "before.wav"
         clean_path = directory / "after.wav"
         write_private_wav(raw_path, source)
