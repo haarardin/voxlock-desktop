@@ -103,8 +103,8 @@ end-to-end isolation require manual MacBook testing; CI cannot establish them.
 The CI workflow **Build Linux DEB and Windows installer** builds two x64
 installers from the current branch and uploads them as workflow artifacts.
 See [Actions / Build Linux DEB and Windows installer](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-installers.yml).
-Select the latest successful run on `feat/macos-desktop` (PR #3)
-and download its artifacts:
+Select a successful run for the branch and commit you want to test
+(`feat/adaptive-inference-idle` for PR #4) and download its artifacts:
 
 - `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.3-1_amd64.deb`
 - `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.3-windows-x64-setup.exe`
@@ -187,7 +187,7 @@ sudo apt update
 sudo apt install python3-venv pulseaudio-utils
 git clone https://github.com/haarardin/voxlock-desktop.git
 cd voxlock-desktop
-git checkout feat/cross-platform-desktop-mvp
+git checkout feat/adaptive-inference-idle
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -209,11 +209,11 @@ Hugging Face global cache, or ONNX files committed to Git are necessary.
 
 ## Debugging startup or missing voice recordings (Debian)
 
-Use the branch from PR #1 (not a local branch based on main):
+Use the feature branch you intend to test (PR #4 below):
 
 ~~~bash
 git fetch origin
-git switch feat/cross-platform-desktop-mvp
+git switch feat/adaptive-inference-idle
 git pull --ff-only
 source .venv/bin/activate
 python -m pip install -e .
@@ -260,7 +260,7 @@ In PowerShell:
 ~~~powershell
 git clone https://github.com/haarardin/voxlock-desktop.git
 cd voxlock-desktop
-git checkout feat/cross-platform-desktop-mvp
+git checkout feat/adaptive-inference-idle
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
@@ -320,7 +320,10 @@ current active/sleep decision; falling below the sleep threshold for 600 ms
 allows inference to sleep. Settings persist, apply on the next Start Isolation,
 and can be reset. There is no automatic noise-floor adaptation. If room
 noise is near -50 dBFS, try sleep -46 and wake -42 dBFS, and verify quiet speech.
-The detector measures peak 10-ms RMS, not the full-block level shown in the UI.
+The detector measures peak 10-ms RMS, not the full-block level shown in the
+Original Audio graph. The performance status reports the most recent detector
+level and the thresholds actually used by the running session, so users can
+tune the manual range without confusing the two different RMS measurements.
 
 The activity detector is not a speech classifier: loud steady noise may keep
 the model awake, and sufficiently quiet speech may be missed. Compare against

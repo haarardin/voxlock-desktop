@@ -216,3 +216,15 @@ def test_loud_stationary_noise_is_conservatively_processed():
         gate.push(block(.01))
     assert gate.active_blocks == 100
     assert gate.state == "active"
+
+
+def test_detector_reports_peak_subframe_not_full_block_rms():
+    detector = AudioActivityDetector()
+    assert detector.last_peak_db is None
+    pcm = block()
+    pcm[:160] = .006
+    assert detector.observe(pcm)
+    assert detector.last_peak_db == pytest.approx(20 * np.log10(.006), abs=1e-5)
+    assert 20 * np.log10(np.sqrt(np.mean(pcm ** 2))) < detector.wake_db
+    detector.observe(block())
+    assert detector.last_peak_db == -100.0

@@ -403,8 +403,10 @@ class MainWindow(QMainWindow):
             control.setSuffix(" dBFS")
             control.setKeyboardTracking(False)
         try:
-            sleep_db = self.settings.value("activity_sleep_db", DEFAULT_SLEEP_DB, type=int)
-            wake_db = self.settings.value("activity_wake_db", DEFAULT_WAKE_DB, type=int)
+            # Read raw settings first: some QVariant conversions silently
+            # produce zero for malformed numeric strings.
+            sleep_db = int(str(self.settings.value("activity_sleep_db", DEFAULT_SLEEP_DB)))
+            wake_db = int(str(self.settings.value("activity_wake_db", DEFAULT_WAKE_DB)))
             validate_thresholds(sleep_db, wake_db)
         except (ValueError, TypeError, OverflowError):
             sleep_db, wake_db = DEFAULT_SLEEP_DB, DEFAULT_WAKE_DB
@@ -427,7 +429,9 @@ class MainWindow(QMainWindow):
         threshold_layout.addWidget(label(
             "Between the thresholds, the current active/sleep state is retained. "
             "Raise both thresholds to ignore more background noise; lower them "
-            "to preserve quieter speech. No automatic calibration.", "small"
+            "to preserve quieter speech. No automatic calibration. "
+            "Use the Detector dBFS reading in the performance status to tune these values; "
+            "the Original Audio graph shows full-block RMS instead.", "small"
         ))
         pw.addWidget(thresholds)
         self.power_mode.currentIndexChanged.connect(
@@ -808,7 +812,10 @@ class MainWindow(QMainWindow):
     def _processing_failed(self, message: str):
         logger.error("Processing initialization or runtime failed: %s", message)
         self._last_processing_error = message
-        is_model = ("model" in message.lower() or "onnx" in message.lower())
+        # Runtime PCM/stream contract failures are not download failures.
+        is_model = self._startup_in_progress and (
+            "model" in message.lower() or "onnx" in message.lower()
+        )
         self.status.setText("●  Model Download Failed" if is_model
                             else "●  Isolation Error")
         self.notify("Isolation Error: " + message, error=True)

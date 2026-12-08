@@ -104,6 +104,7 @@ def test_model_download_error_uses_english_and_shows_manual_path(monkeypatch, tm
     messages = []
     monkeypatch.setattr(ui.QMessageBox, "warning", lambda *args: messages.append(args))
     monkeypatch.setattr(ui, "local_model_directory", lambda: tmp_path)
+    window._startup_in_progress = True
     window._processing_failed("Model download timed out")
     assert "Model Download Failed" in window.status.text()
     assert messages
@@ -273,6 +274,44 @@ def test_manual_activity_range_persists_and_reaches_worker(monkeypatch, tmp_path
         assert settings.value("activity_wake_db", type=int) == -48
     finally:
         for window in windows:
+            window.deleteLater()
+        app.processEvents()
+        for key, (present, value) in old.items():
+            if present:
+                settings.setValue(key, value)
+            else:
+                settings.remove(key)
+        settings.sync()
+
+
+def test_runtime_model_contract_error_is_not_a_download_failure(monkeypatch):
+    from voxlock_desktop import ui
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    messages = []
+    monkeypatch.setattr(ui.QMessageBox, "warning", lambda *args: messages.append(args))
+    window._processing_failed("Model returned invalid mono PCM")
+    assert "Isolation Error" in window.status.text()
+    assert "invalid mono PCM" in window.message.text()
+    assert not messages
+    window.deleteLater()
+    app.processEvents()
+
+
+def test_malformed_persisted_activity_threshold_falls_back_to_defaults():
+    from PySide6.QtCore import QSettings
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings("VoxLock", "VoxLockDesktop")
+    keys = ("activity_sleep_db", "activity_wake_db")
+    old = {key: (settings.contains(key), settings.value(key)) for key in keys}
+    window = None
+    try:
+        settings.setValue("activity_sleep_db", -53)
+        settings.setValue("activity_wake_db", "invalid")
+        window = MainWindow(enable_tray=False)
+        assert (window.sleep_threshold.value(), window.wake_threshold.value()) == (-53, -48)
+    finally:
+        if window is not None:
             window.deleteLater()
         app.processEvents()
         for key, (present, value) in old.items():

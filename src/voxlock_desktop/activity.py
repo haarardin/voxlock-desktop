@@ -46,6 +46,7 @@ class AudioActivityDetector:
         self.quiet_blocks = HANGOVER_BLOCKS
         self.active = False
         self.state = "sleep"
+        self.last_peak_db = None
 
     def observe(self, pcm: np.ndarray) -> bool:
         frames = pcm.reshape(-1, RMS_FRAME)
@@ -54,6 +55,7 @@ class AudioActivityDetector:
         if not math.isfinite(energy):
             raise ValueError("Non-finite microphone audio")
         db = 10.0 * math.log10(max(1e-10, energy))
+        self.last_peak_db = db
         threshold = self.sleep_db if self.active else self.wake_db
         if db >= threshold:
             self.quiet_blocks = 0

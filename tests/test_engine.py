@@ -363,3 +363,46 @@ def test_stop_during_inference_discards_late_model_output(monkeypatch):
     monkeypatch.setattr(worker.fifo, "push", lambda pcm: queued.append(pcm))
     worker.run()
     assert not queued
+
+
+def test_worker_applies_custom_gate_range_and_reports_detector_level(monkeypatch):
+    from voxlock_desktop.activity import MODE_BALANCED
+    calls = []
+    noise = np.full(engine.BLOCK, 10 ** (-50 / 20), np.float32)
+
+    class Session:
+        index = 0
+        def open(self): pass
+        def read(self):
+            self.index += 1
+            if self.index > 75:
+                raise RuntimeError("test end")
+            return np.full(engine.BLOCK, .1, np.float32) if self.index == 26 else noise.copy()
+        def write(self, pcm): pass
+        def abort_capture(self): pass
+        def close(self): pass
+
+    class Model:
+        def push(self, pcm):
+            calls.append("push")
+            return pcm * .5
+        def flush(self):
+            calls.append("flush")
+            return np.empty(0, np.float32)
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(stream=lambda sample: Model()),
+        load_audio=lambda path: np.ones(3 * engine.SAMPLE_RATE, np.float32)))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", "profile.wav", power_mode=MODE_BALANCED,
+                                    sleep_db=-46, wake_db=-42)
+    reports = []
+    worker.performance.connect(reports.append)
+    worker.run()
+    assert calls.count("push") == 15
+    assert calls.count("flush") == 1
+    assert len(reports) == 3
+    assert reports[0].startswith("Sleep") and "wakes: 0" in reports[0]
+    assert reports[-1].startswith("Sleep") and "wakes: 1" in reports[-1]
+    assert "Detector: -50.0 dBFS (sleep -46, wake -42)" in reports[-1]

@@ -440,7 +440,10 @@ class IsolationWorker(QThread):
                     process_cpu = 100 * (cpu_now - cpu_mark) / max(1e-6, wall_now - wall_mark)
                     cpu_mark, wall_mark = cpu_now, wall_now
                     activity = (f"{gate.state.title()} · model duty: {gate.duty_cycle:.0%} · "
-                                f"wakes: {gate.wakeups} · " if gate else "Continuous · ")
+                                f"wakes: {gate.wakeups} · "
+                                f"Detector: {gate.detector.last_peak_db:.1f} dBFS "
+                                f"(sleep {gate.detector.sleep_db:g}, wake {gate.detector.wake_db:g}) · "
+                                if gate else "Continuous · ")
                     self.performance.emit(
                         activity + f"Active step: {active_time} · "
                         f"Process CPU: {process_cpu:.1f}% of one core · "
