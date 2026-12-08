@@ -1,3 +1,3 @@
 """VoxLock Desktop: local, cross-platform target-speaker isolation."""
 
-__version__ = "0.0.3"
+__version__ = "0.0.4"
