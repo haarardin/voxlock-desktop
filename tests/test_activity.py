@@ -161,3 +161,25 @@ def test_non_mono_model_output_is_rejected():
 
     with pytest.raises(RuntimeError, match="mono PCM"):
         ActivityGatedStream(StereoModel()).push(block(.1))
+
+
+def test_quiet_stationary_noise_keeps_model_asleep():
+    rng = np.random.default_rng(42)
+    model = DelayedModel()
+    gate = ActivityGatedStream(model)
+    for _ in range(500):
+        quiet = rng.normal(0, 0.00015, BLOCK).astype(np.float32)
+        assert not gate.push(quiet).any()
+    assert model.pushes == 0
+    assert gate.state == "sleep"
+
+
+def test_loud_stationary_noise_is_conservatively_processed():
+    # Deliberate trade-off: RMS does not classify speech. Never silently
+    # increase the threshold over sustained audio that might be speech.
+    model = DelayedModel()
+    gate = ActivityGatedStream(model)
+    for _ in range(100):
+        gate.push(block(.01))
+    assert gate.active_blocks == 100
+    assert gate.state == "active"

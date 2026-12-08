@@ -324,7 +324,11 @@ Balanced comparison WAVs cover the same requested five-second PCM interval
 by waiting for the delayed output tail; Continuous retains the original
 variable-length model output. Neither is an end-to-end device latency test.
 The VoxLock package is pinned to 1.3.1, the verified push/flush API version.
-No new model or native dependency is needed.
+No new model or native dependency is needed. The installer CI on all three
+operating systems tests the actual pinned model against a fixed-delay reference
+and checks that synthetic digital silence performs zero gated inference calls.
+Synthetic CPU timing in the smoke check is informational, not a hardware
+performance guarantee; models downloaded by CI remain temporary.
 
 ### Measure processing CPU
 

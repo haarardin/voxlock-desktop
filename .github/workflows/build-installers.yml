@@ -58,6 +58,8 @@ jobs:
           test -s "$lock" || { echo "Primary GUI did not create an instance lock"; exit 1; }
           timeout 9s "$exe" --smoke-test --no-tray
           kill -0 "$primary" || { echo "Primary GUI was displaced by duplicate"; exit 1; }
+      - name: Verify frozen model inference and activity gate (temporary weights)
+        run: python tools/smoke_frozen_model.py ./dist/VoxLockDesktop/VoxLockDesktop
       - name: Build Debian package
         run: bash packaging/linux/build_deb.sh
       - name: Install and smoke-test DEB package
@@ -159,6 +161,8 @@ jobs:
           finally {
             if (!$proc.HasExited) { $proc.Kill() }
           }
+      - name: Verify frozen model inference and activity gate (temporary weights)
+        run: python tools/smoke_frozen_model.py ./dist/VoxLockDesktop/VoxLockDesktop.exe
       - name: Install Inno Setup when missing
         shell: pwsh
         run: |

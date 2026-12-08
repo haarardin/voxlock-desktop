@@ -125,9 +125,32 @@ def main() -> None:
                     raise RuntimeError("Reference segment length mismatch")
                 offset = (i * len(cycle) + first + OUTPUT_DELAY_BLOCKS) * BLOCK
                 expected[offset:offset + len(segment)] = segment
-            np.testing.assert_allclose(np.concatenate(outputs), expected, atol=1e-5, rtol=1e-4)
+            actual = np.concatenate(outputs)
+            if not np.allclose(actual, expected, atol=1e-5, rtol=1e-4):
+                raise RuntimeError("Activity gate output differs from the reference segments")
             if sys.stdout is not None:
                 print(f"Activity gate smoke passed: duty={gate.duty_cycle:.1%}, wakes={gate.wakeups}", flush=True)
+
+            # A bounded, synthetic quiet-period CPU comparison is informative
+            # only; hardware/OS scheduling differences must not fail the build.
+            import time
+            idle_model = model.stream(sample)
+            idle_gate = ActivityGatedStream(model.stream(sample))
+            start = time.process_time()
+            for _ in range(100):
+                idle_model.push(silence)
+            idle_model.flush()
+            continuous_cpu = time.process_time() - start
+            start = time.process_time()
+            for _ in range(100):
+                if np.any(idle_gate.push(silence)):
+                    raise RuntimeError("Quiet gate produced non-silent audio")
+            gated_cpu = time.process_time() - start
+            if idle_gate.active_blocks or idle_gate.flushes:
+                raise RuntimeError("Quiet gate invoked the model")
+            if sys.stdout is not None:
+                print(f"Synthetic 4s silence CPU: continuous={continuous_cpu:.4f}s, "
+                      f"balanced={gated_cpu:.4f}s (processing only)", flush=True)
             logger.info("Offline ONNX model loaded successfully: %s", model_dir)
             if sys.stdout is not None:
                 print(f"ONNX inference smoke passed: {len(result)} finite samples", flush=True)
