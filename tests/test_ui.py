@@ -222,3 +222,62 @@ def test_power_mode_persists_and_unknown_value_defaults_to_continuous():
         else:
             settings.remove("power_mode")
         settings.sync()
+
+
+def test_manual_activity_range_persists_and_reaches_worker(monkeypatch, tmp_path):
+    from PySide6.QtCore import QSettings
+    from voxlock_desktop import ui
+    from voxlock_desktop.activity import MODE_BALANCED
+    from voxlock_desktop.engine import IsolationWorker
+
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings("VoxLock", "VoxLockDesktop")
+    keys = ("power_mode", "activity_sleep_db", "activity_wake_db", "input", "output")
+    old = {key: (settings.contains(key), settings.value(key)) for key in keys}
+    windows = []
+    try:
+        settings.setValue("power_mode", MODE_BALANCED)
+        settings.setValue("activity_sleep_db", -20)
+        settings.setValue("activity_wake_db", -40)
+        first = MainWindow(enable_tray=False)
+        windows.append(first)
+        assert (first.sleep_threshold.value(), first.wake_threshold.value()) == (-53, -48)
+        assert first.sleep_threshold.maximum() == -49
+        assert first.wake_threshold.minimum() == -52
+        first.wake_threshold.setValue(-42)
+        first.sleep_threshold.setValue(-46)
+        settings.sync()
+        second = MainWindow(enable_tray=False)
+        windows.append(second)
+        assert (second.sleep_threshold.value(), second.wake_threshold.value()) == (-46, -42)
+        assert second.sleep_threshold.maximum() == -43
+        assert second.wake_threshold.minimum() == -45
+        second.input_combo.clear()
+        second.input_combo.addItem("Mock microphone", "mock")
+        second.auto_mode.setChecked(False)
+        sample = tmp_path / "profile.wav"
+        sample.touch()
+        monkeypatch.setattr(ui, "profile_file", lambda: sample)
+        monkeypatch.setattr(ui, "is_linux", lambda: True)
+        monkeypatch.setattr(IsolationWorker, "start", lambda worker: None)
+        second.start_processing()
+        assert second.worker is not None
+        assert second.worker.power_mode == MODE_BALANCED
+        assert (second.worker.sleep_db, second.worker.wake_db) == (-46, -42)
+        second.reset_thresholds_button.click()
+        assert (second.sleep_threshold.value(), second.wake_threshold.value()) == (-53, -48)
+        assert (second.worker.sleep_db, second.worker.wake_db) == (-46, -42)
+        second.stop_processing()
+        second._worker_finished()
+        assert settings.value("activity_sleep_db", type=int) == -53
+        assert settings.value("activity_wake_db", type=int) == -48
+    finally:
+        for window in windows:
+            window.deleteLater()
+        app.processEvents()
+        for key, (present, value) in old.items():
+            if present:
+                settings.setValue(key, value)
+            else:
+                settings.remove(key)
+        settings.sync()

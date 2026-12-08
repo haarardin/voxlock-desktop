@@ -16,13 +16,16 @@ import numpy as np
 
 from voxlock_desktop.activity import (
     ActivityGatedStream, BLOCK, SAMPLE_RATE, HANGOVER_BLOCKS, OUTPUT_DELAY_BLOCKS,
+    DEFAULT_SLEEP_DB, DEFAULT_WAKE_DB, validate_thresholds,
 )
 from voxlock_desktop.model_store import require_local_model
 
 
-def benchmark(model, profile, blocks, balanced):
+def benchmark(model, profile, blocks, balanced, *,
+              sleep_db=DEFAULT_SLEEP_DB, wake_db=DEFAULT_WAKE_DB):
+    validate_thresholds(sleep_db, wake_db)
     stream = model.stream(profile)
-    gate = ActivityGatedStream(stream) if balanced else None
+    gate = ActivityGatedStream(stream, sleep_db=sleep_db, wake_db=wake_db) if balanced else None
     processor = gate if gate is not None else stream
     cpu_start = time.process_time()
     wall_start = time.perf_counter()
@@ -60,7 +63,13 @@ def main():
     parser.add_argument("--audio", type=Path, required=True, help="Representative conversation or quiet recording")
     parser.add_argument("--model-dir", type=Path, help="Existing pinned INT8 model directory")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--sleep-db", type=int, default=DEFAULT_SLEEP_DB)
+    parser.add_argument("--wake-db", type=int, default=DEFAULT_WAKE_DB)
     args = parser.parse_args()
+    try:
+        validate_thresholds(args.sleep_db, args.wake_db)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not 1 <= args.repeats <= 20:
         parser.error("--repeats must be between 1 and 20")
     import voxlock
@@ -82,7 +91,10 @@ def main():
     for i in range(args.repeats):
         order = ("continuous", "balanced") if i % 2 == 0 else ("balanced", "continuous")
         for mode in order:
-            runs[mode].append(benchmark(model, profile, blocks, mode == "balanced"))
+            runs[mode].append(benchmark(
+                model, profile, blocks, mode == "balanced",
+                sleep_db=args.sleep_db, wake_db=args.wake_db
+            ))
     results = {
         mode: {
             **{key: statistics.median(r[key] for r in samples) for key in samples[0]},
@@ -98,6 +110,8 @@ def main():
         "processed_audio_seconds": blocks.size / SAMPLE_RATE,
         "block_count": len(blocks),
         "repeats": args.repeats,
+        "sleep_db": args.sleep_db,
+        "wake_db": args.wake_db,
         "continuous": continuous,
         "balanced": balanced,
         "balanced_model_duty_cycle": balanced["model_input_blocks"] / len(blocks),

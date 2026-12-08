@@ -304,13 +304,23 @@ with an enrolled voice profile. Automatic first-speaker mode remains continuous
 and retains its existing pass-through behavior during speaker selection.
 
 Balanced keeps ONNX loaded but skips inference in quiet periods. It uses peak
-10-ms RMS within each 40-ms block, a bounded adaptive noise floor, hysteresis,
+10-ms RMS within each 40-ms block, manually configured thresholds, hysteresis,
 600-ms hangover, and 80-ms lookahead. The output has a fixed 120-ms logical PCM
 delay (including overlap-add staging; not an end-to-end latency measurement).
 No replay bursts or accumulating pre-roll delay are intended. The existing
 device/writer queues can still add latency or drop audio under overload.
 The stream is flushed once at sleep and retains its voice/LSTM state across
 segments. Output is always filtered PCM or silence in enrolled mode.
+
+In Settings > Power & Performance, Balanced exposes a manual activity range
+(default **sleep below -53 dBFS**, **wake at or above -48 dBFS**).
+Both thresholds can be adjusted in 1 dB steps within -95 to 0 dBFS, with
+sleep strictly below wake. Between the thresholds the detector retains its
+current active/sleep decision; falling below the sleep threshold for 600 ms
+allows inference to sleep. Settings persist, apply on the next Start Isolation,
+and can be reset. There is no automatic noise-floor adaptation. If room
+noise is near -50 dBFS, try sleep -46 and wake -42 dBFS, and verify quiet speech.
+The detector measures peak 10-ms RMS, not the full-block level shown in the UI.
 
 The activity detector is not a speech classifier: loud steady noise may keep
 the model awake, and sufficiently quiet speech may be missed. Compare against
@@ -344,11 +354,13 @@ the application dependencies and downloading the pinned model:
 
 ```bash
 python tools/benchmark_activity.py --profile /path/to/my_voice.wav \
-    --audio /path/to/conversation.wav --repeats 3
+    --audio /path/to/conversation.wav --repeats 3 \
+    --sleep-db -53 --wake-db -48
 ```
 
 The benchmark alternates modes and reports median process CPU seconds,
-elapsed processing time, model duty cycle and wake/flush counts. It excludes
+elapsed processing time, model duty cycle, manual thresholds and wake/flush counts.
+Pass the same thresholds as in Settings to reproduce the configured detector. It excludes
 model load and enrollment, audio devices and GUI; it is not a battery or
 end-to-end latency benchmark. No recordings are uploaded or saved. On actual
 hardware, compare OS CPU usage, battery drain, onset/ending intelligibility,

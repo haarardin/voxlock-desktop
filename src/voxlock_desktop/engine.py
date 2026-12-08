@@ -22,6 +22,7 @@ from PySide6.QtCore import QThread, Signal
 from .devices import BLOCK, SAMPLE_RATE, make_session
 from .activity import (
     ActivityGatedStream, MODE_BALANCED, MODE_CONTINUOUS, MODES, OUTPUT_DELAY_BLOCKS,
+    DEFAULT_SLEEP_DB, DEFAULT_WAKE_DB, validate_thresholds,
 )
 from .model_store import local_model_directory, require_local_model, LocalModelError, ModelCheckCancelled
 
@@ -177,7 +178,8 @@ class IsolationWorker(QThread):
     preview_saved = Signal(str, str)
 
     def __init__(self, microphone: str, output: str | None,
-                 voice_sample: str | None, parent=None, *, power_mode=MODE_CONTINUOUS):
+                 voice_sample: str | None, parent=None, *, power_mode=MODE_CONTINUOUS,
+                 sleep_db=DEFAULT_SLEEP_DB, wake_db=DEFAULT_WAKE_DB):
         super().__init__(parent)
         self.microphone = microphone
         self.output = output
@@ -185,6 +187,8 @@ class IsolationWorker(QThread):
         if power_mode not in MODES:
             raise ValueError("Unsupported power mode")
         self.power_mode = power_mode
+        validate_thresholds(sleep_db, wake_db)
+        self.sleep_db, self.wake_db = sleep_db, wake_db
         self.cancelled = threading.Event()
         self.session = None
         self.fifo = AudioFIFO(max_samples=SAMPLE_RATE // 2)
@@ -342,7 +346,9 @@ class IsolationWorker(QThread):
                 stream = model.live()  # May pass through other voices while enrolling.
             gate = None
             if self.voice_sample and self.power_mode == MODE_BALANCED:
-                gate = ActivityGatedStream(stream)
+                gate = ActivityGatedStream(
+                    stream, sleep_db=self.sleep_db, wake_db=self.wake_db
+                )
                 stream = gate
             self.session = make_session(self.microphone, self.output)
             self.session.open()

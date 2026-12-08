@@ -25,6 +25,9 @@ QPushButton#nav:checked { background: #205148; color: #e1fff0; }
 QPushButton#nav:hover { background: #2c3d46; }
 QComboBox { background: #171e29; border: 1px solid #536073; border-radius: 9px; padding: 10px 13px; min-height: 19px; }
 QComboBox:hover, QComboBox:focus { border-color: #42d7a2; }
+QSpinBox { background: #171e29; border: 1px solid #536073; border-radius: 7px; padding: 5px 8px; min-width: 90px; }
+QSpinBox:focus { border-color: #42d7a2; }
+QSpinBox:disabled { color: #637184; }
 QComboBox QAbstractItemView { background: #222c38; color: #f5f8fa; selection-background-color: #275d53; }
 QCheckBox { spacing: 9px; }
 QCheckBox::indicator { width: 19px; height: 19px; }

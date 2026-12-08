@@ -19,24 +19,33 @@ LOOKAHEAD_BLOCKS = 2  # 80 ms, including quiet consonants before detection
 HANGOVER_BLOCKS = 15  # 600 ms after last detected sound
 OUTPUT_DELAY_BLOCKS = LOOKAHEAD_BLOCKS + 1  # 120 ms of logical PCM delay
 
+MIN_THRESHOLD_DB = -95
+MAX_THRESHOLD_DB = 0
+DEFAULT_SLEEP_DB = -53
+DEFAULT_WAKE_DB = -48
+
+
+def validate_thresholds(sleep_db, wake_db):
+    """Require finite ordered thresholds in the supported dBFS range."""
+    if not MIN_THRESHOLD_DB <= sleep_db < wake_db <= MAX_THRESHOLD_DB:
+        raise ValueError("Thresholds must satisfy -95 <= sleep < wake <= 0 dBFS")
+
 
 class AudioActivityDetector:
-    """Peak 10-ms RMS; adapt only while already quiet, with bounded thresholds.
+    """Peak 10-ms RMS with manual sleep/wake thresholds and hysteresis.
 
     This detects sound, not speakers or speech. Sustained loud noise keeps
-    inference running. Thresholds are deliberately conservative; whispering
-    below them can still be missed. Never adapt upwards during active audio.
+    inference running. Quiet speech below the wake threshold can be missed.
+    Thresholds never adapt automatically.
     """
 
-    def __init__(self):
-        self.floor_db = -70.0
+    def __init__(self, *, sleep_db=DEFAULT_SLEEP_DB, wake_db=DEFAULT_WAKE_DB):
+        validate_thresholds(sleep_db, wake_db)
+        self.sleep_db = sleep_db
+        self.wake_db = wake_db
         self.quiet_blocks = HANGOVER_BLOCKS
         self.active = False
         self.state = "sleep"
-
-    @property
-    def wake_db(self):
-        return min(-52.0, max(-72.0, self.floor_db + 8.0))
 
     def observe(self, pcm: np.ndarray) -> bool:
         frames = pcm.reshape(-1, RMS_FRAME)
@@ -45,7 +54,7 @@ class AudioActivityDetector:
         if not math.isfinite(energy):
             raise ValueError("Non-finite microphone audio")
         db = 10.0 * math.log10(max(1e-10, energy))
-        threshold = self.wake_db - (4.0 if self.active else 0.0)
+        threshold = self.sleep_db if self.active else self.wake_db
         if db >= threshold:
             self.quiet_blocks = 0
             self.active = True
@@ -59,10 +68,6 @@ class AudioActivityDetector:
                 self.state = "hangover"
         else:
             self.state = "sleep"
-            # Digital zeros are not a meaningful room noise estimate.
-            if db > -95.0:
-                target = min(-60.0, max(-80.0, db))
-                self.floor_db += 0.04 * (target - self.floor_db)
         return self.active
 
 
@@ -76,9 +81,9 @@ class ActivityGatedStream:
     replayed late. No private upstream state is modified.
     """
 
-    def __init__(self, stream):
+    def __init__(self, stream, *, sleep_db=DEFAULT_SLEEP_DB, wake_db=DEFAULT_WAKE_DB):
         self.stream = stream
-        self.detector = AudioActivityDetector()
+        self.detector = AudioActivityDetector(sleep_db=sleep_db, wake_db=wake_db)
         self.lookahead = deque(
             (np.zeros(BLOCK, np.float32) for _ in range(LOOKAHEAD_BLOCKS))
         )

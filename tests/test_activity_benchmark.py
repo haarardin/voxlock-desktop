@@ -29,3 +29,22 @@ def test_benchmark_counts_work_and_flushes():
     assert 0 < balanced["model_input_blocks"] < len(blocks)
     assert balanced["wakeups"] == balanced["flushes"] == 1
     assert balanced["cpu_seconds"] >= 0
+
+
+def test_benchmark_respects_manual_thresholds():
+    class Model:
+        def stream(self, profile):
+            return self
+        def push(self, pcm):
+            return pcm
+        def flush(self):
+            return np.empty(0, np.float32)
+
+    blocks = np.zeros((60, BLOCK), np.float32)
+    blocks[0:30] = 10 ** (-45 / 20)
+    default = benchmark_module.benchmark(Model(), np.ones(48000), blocks, True)
+    tuned = benchmark_module.benchmark(
+        Model(), np.ones(48000), blocks, True, sleep_db=-43, wake_db=-40
+    )
+    assert default["model_input_blocks"] > 0
+    assert tuned["model_input_blocks"] == tuned["wakeups"] == 0

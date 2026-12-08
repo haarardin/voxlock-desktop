@@ -12,12 +12,15 @@ from PySide6.QtGui import QAction, QColor, QDesktopServices, QPainter, QPen, QKe
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
-    QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from .devices import is_linux, is_macos, is_windows, list_inputs, list_outputs
 from .engine import EnrollmentWorker, IsolationWorker, data_directory, profile_file
-from .activity import MODE_CONTINUOUS, MODE_BALANCED
+from .activity import (
+    MODE_CONTINUOUS, MODE_BALANCED, DEFAULT_SLEEP_DB, DEFAULT_WAKE_DB,
+    MIN_THRESHOLD_DB, MAX_THRESHOLD_DB, validate_thresholds,
+)
 from .model_store import local_model_directory
 from . import macos_permissions
 from .logging_setup import (
@@ -390,6 +393,47 @@ class MainWindow(QMainWindow):
             lambda _index: self.settings.setValue("power_mode", self.power_mode.currentData())
         )
         pw.addWidget(self.power_mode)
+        thresholds = QWidget()
+        threshold_layout = QVBoxLayout(thresholds)
+        threshold_layout.setContentsMargins(0, 0, 0, 0)
+        threshold_layout.addWidget(label("Manual activity range (peak 10-ms RMS)"))
+        self.sleep_threshold = QSpinBox()
+        self.wake_threshold = QSpinBox()
+        for control in (self.sleep_threshold, self.wake_threshold):
+            control.setSuffix(" dBFS")
+            control.setKeyboardTracking(False)
+        try:
+            sleep_db = self.settings.value("activity_sleep_db", DEFAULT_SLEEP_DB, type=int)
+            wake_db = self.settings.value("activity_wake_db", DEFAULT_WAKE_DB, type=int)
+            validate_thresholds(sleep_db, wake_db)
+        except (ValueError, TypeError, OverflowError):
+            sleep_db, wake_db = DEFAULT_SLEEP_DB, DEFAULT_WAKE_DB
+        self.sleep_threshold.setRange(MIN_THRESHOLD_DB, wake_db - 1)
+        self.wake_threshold.setRange(sleep_db + 1, MAX_THRESHOLD_DB)
+        self.sleep_threshold.setValue(sleep_db)
+        self.wake_threshold.setValue(wake_db)
+        for name, control in (("Sleep below", self.sleep_threshold),
+                              ("Wake at or above", self.wake_threshold)):
+            row = QHBoxLayout()
+            row.addWidget(label(name))
+            row.addStretch()
+            row.addWidget(control)
+            threshold_layout.addLayout(row)
+        self.sleep_threshold.valueChanged.connect(self._activity_thresholds_changed)
+        self.wake_threshold.valueChanged.connect(self._activity_thresholds_changed)
+        self.reset_thresholds_button = button("Reset activity range")
+        self.reset_thresholds_button.clicked.connect(self._reset_activity_thresholds)
+        threshold_layout.addWidget(self.reset_thresholds_button)
+        threshold_layout.addWidget(label(
+            "Between the thresholds, the current active/sleep state is retained. "
+            "Raise both thresholds to ignore more background noise; lower them "
+            "to preserve quieter speech. No automatic calibration.", "small"
+        ))
+        pw.addWidget(thresholds)
+        self.power_mode.currentIndexChanged.connect(
+            lambda _index: thresholds.setEnabled(self.power_mode.currentData() == MODE_BALANCED)
+        )
+        thresholds.setEnabled(self.power_mode.currentData() == MODE_BALANCED)
         pw.addWidget(label(
             "Balanced skips model inference during quiet periods while keeping the virtual "
             "microphone alive. It adds a fixed 120 ms logical PCM delay and may miss very "
@@ -717,7 +761,8 @@ class MainWindow(QMainWindow):
         self._last_processing_error = None
         self._startup_in_progress = True
         self.worker = IsolationWorker(
-            microphone, output, sample, parent=self, power_mode=self.power_mode.currentData()
+            microphone, output, sample, parent=self, power_mode=self.power_mode.currentData(),
+            sleep_db=self.sleep_threshold.value(), wake_db=self.wake_threshold.value()
         )
         self.worker.ready.connect(self._processing_ready)
         self.worker.model_status.connect(self._model_loading_status)
@@ -736,6 +781,24 @@ class MainWindow(QMainWindow):
         self.status.setText("◌  Checking local model / connecting...")
         self.notify("Checking model files. Missing weights will download within 150 seconds; click Cancel Startup to stop.")
         self.worker.start()
+
+    def _activity_thresholds_changed(self, _value):
+        sleep_db, wake_db = self.sleep_threshold.value(), self.wake_threshold.value()
+        self.sleep_threshold.setMaximum(wake_db - 1)
+        self.wake_threshold.setMinimum(sleep_db + 1)
+        self.settings.setValue("activity_sleep_db", sleep_db)
+        self.settings.setValue("activity_wake_db", wake_db)
+
+    def _reset_activity_thresholds(self):
+        # Restore both bounds together, without transient invalid ranges.
+        for control in (self.sleep_threshold, self.wake_threshold):
+            control.blockSignals(True)
+            control.setRange(MIN_THRESHOLD_DB, MAX_THRESHOLD_DB)
+        self.sleep_threshold.setValue(DEFAULT_SLEEP_DB)
+        self.wake_threshold.setValue(DEFAULT_WAKE_DB)
+        for control in (self.sleep_threshold, self.wake_threshold):
+            control.blockSignals(False)
+        self._activity_thresholds_changed(0)
 
     def _model_loading_status(self, message: str):
         if not self._quit_requested and self._startup_in_progress:

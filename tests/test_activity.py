@@ -4,7 +4,7 @@ import pytest
 
 from voxlock_desktop.activity import (
     ActivityGatedStream, AudioActivityDetector, BLOCK, HANGOVER_BLOCKS,
-    LOOKAHEAD_BLOCKS, OUTPUT_DELAY_BLOCKS,
+    LOOKAHEAD_BLOCKS, OUTPUT_DELAY_BLOCKS, DEFAULT_SLEEP_DB, DEFAULT_WAKE_DB,
 )
 
 
@@ -93,21 +93,54 @@ def test_hangover_and_hysteresis():
 def test_short_sound_within_block_can_wake_model():
     gate = ActivityGatedStream(DelayedModel())
     x = block()
-    x[:160] = .003
+    x[:160] = .006
     gate.push(x)
     assert gate.wakeups == 1
 
 
-def test_noise_floor_is_bounded_and_not_trained_on_loud_audio():
+def test_manual_thresholds_do_not_adapt():
     detector = AudioActivityDetector()
-    initial = detector.floor_db
-    for _ in range(100):
-        detector.observe(block(0.2))
-    assert detector.floor_db == initial
-    for _ in range(HANGOVER_BLOCKS + 250):
-        detector.observe(block(0.0001))
-    assert -80 <= detector.floor_db <= -60
-    assert -72 <= detector.wake_db <= -52
+    assert (detector.sleep_db, detector.wake_db) == (DEFAULT_SLEEP_DB, DEFAULT_WAKE_DB)
+    for value in (0.2, 0.0001, 0.003, 0.0):
+        for _ in range(250):
+            detector.observe(block(value))
+        assert (detector.sleep_db, detector.wake_db) == (-53, -48)
+
+
+def test_tuned_thresholds_sleep_after_speech_with_background_noise():
+    gate = ActivityGatedStream(DelayedModel(), sleep_db=-46, wake_db=-42)
+    noise = block(10 ** (-50 / 20))
+    for _ in range(50):
+        assert not gate.push(noise).any()
+    assert gate.active_blocks == 0
+    gate.push(block(.1))
+    for _ in range(HANGOVER_BLOCKS + OUTPUT_DELAY_BLOCKS):
+        gate.push(noise)
+    assert gate.state == "sleep"
+    assert gate.flushes == gate.wakeups == 1
+    assert not gate.push(noise).any()
+
+
+def test_default_hysteresis_retains_state_at_minus_50_dbfs():
+    detector = AudioActivityDetector()
+    noise = block(10 ** (-50 / 20))
+    assert not detector.observe(noise)
+    assert detector.observe(block(.1))
+    for _ in range(HANGOVER_BLOCKS * 2):
+        assert detector.observe(noise)
+    for _ in range(HANGOVER_BLOCKS):
+        detector.observe(block(10 ** (-56 / 20)))
+    assert not detector.active
+    assert not detector.observe(noise)
+
+
+@pytest.mark.parametrize("sleep,wake", [
+    (-48, -53), (-48, -48), (-96, -40), (-53, 1),
+    (float("nan"), -48), (-53, float("inf")),
+])
+def test_invalid_manual_thresholds(sleep, wake):
+    with pytest.raises(ValueError, match="Thresholds"):
+        AudioActivityDetector(sleep_db=sleep, wake_db=wake)
 
 
 @pytest.mark.parametrize("bad", [np.zeros(1, np.float32), block(float("nan")), block(float("inf"))])
