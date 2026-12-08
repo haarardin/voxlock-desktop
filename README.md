@@ -320,6 +320,24 @@ wake count, active-step wall time and FIFO depth; these are not CPU measurements
 Comparison WAVs are not time-aligned; Balanced adds its fixed logical delay.
 No new model or native dependency is needed.
 
+### Measure processing CPU
+
+Use an existing voice profile and representative local recording (including
+silence, background noise and speech). Run from the repository after installing
+the application dependencies and downloading the pinned model:
+
+```bash
+python tools/benchmark_activity.py --profile /path/to/my_voice.wav \
+    --audio /path/to/conversation.wav --repeats 3
+```
+
+The benchmark alternates modes and reports median process CPU seconds,
+elapsed processing time, model duty cycle and wake/flush counts. It excludes
+model load and enrollment, audio devices and GUI; it is not a battery or
+end-to-end latency benchmark. No recordings are uploaded or saved. On actual
+hardware, compare OS CPU usage, battery drain, onset/ending intelligibility,
+quiet speech, background voices and long-duration delay separately.
+
 ## Diagnostics: switch logging on or off
 
 Open **Settings → Diagnostics** and uncheck **Enable diagnostic file
