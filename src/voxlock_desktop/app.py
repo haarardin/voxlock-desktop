@@ -89,6 +89,22 @@ def main() -> None:
             result = stream.push(sample[:16000])
             if not np.all(np.isfinite(result)) or not len(result):
                 raise RuntimeError("Model inference smoke test returned invalid audio")
+            # Verify real upstream push/flush behavior with the fixed-delay gate.
+            from .activity import ActivityGatedStream, BLOCK
+            gate = ActivityGatedStream(model.stream(sample))
+            silence = np.zeros(BLOCK, dtype=np.float32)
+            voiced = sample[:BLOCK]
+            for _ in range(2):
+                for block in [silence] * 5 + [voiced] * 8 + [silence] * 25:
+                    output = gate.push(block)
+                    if output.shape != (BLOCK,) or not np.all(np.isfinite(output)):
+                        raise RuntimeError("Activity gate output contract failed")
+                if gate.state != "sleep" or np.any(output):
+                    raise RuntimeError("Activity gate failed to return to silence")
+            if gate.wakeups != 2 or gate.flushes != 2 or gate.active_blocks >= gate.tick:
+                raise RuntimeError("Activity gate did not skip quiet inference")
+            if sys.stdout is not None:
+                print(f"Activity gate smoke passed: duty={gate.duty_cycle:.1%}, wakes={gate.wakeups}", flush=True)
             logger.info("Offline ONNX model loaded successfully: %s", model_dir)
             if sys.stdout is not None:
                 print(f"ONNX inference smoke passed: {len(result)} finite samples", flush=True)

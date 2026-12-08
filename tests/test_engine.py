@@ -103,3 +103,71 @@ def test_output_failure_preserves_cause_when_reader_is_cancelled(monkeypatch):
     worker.run()
     assert errors == ["BlackHole playback stopped"]
     assert worker.cancelled.is_set()
+
+
+def test_balanced_mode_skips_silence_in_worker_but_keeps_output(monkeypatch):
+    from voxlock_desktop.activity import MODE_BALANCED
+    writes = []
+    calls = []
+
+    class Session:
+        def open(self): pass
+        def read(self):
+            time.sleep(.04)
+            calls.append("read")
+            if len(calls) > 10:
+                raise RuntimeError("test end")
+            return np.zeros(engine.BLOCK, np.float32)
+        def write(self, audio):
+            writes.append(audio.copy())
+        def abort_capture(self): pass
+        def close(self): pass
+
+    class Model:
+        def push(self, pcm):
+            raise AssertionError("silence must not invoke inference")
+        def flush(self):
+            raise AssertionError("never opened a segment")
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(stream=lambda sample: Model()),
+        load_audio=lambda path: np.ones(3 * engine.SAMPLE_RATE, np.float32)))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", "profile.wav", power_mode=MODE_BALANCED)
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert errors == ["test end"]
+    assert writes and all(not x.any() for x in writes)
+
+
+def test_auto_selection_stays_continuous_even_with_balanced_setting(monkeypatch):
+    from voxlock_desktop.activity import MODE_BALANCED
+    reads = []
+    pushes = []
+
+    class Session:
+        def open(self): pass
+        def read(self):
+            time.sleep(.04)
+            reads.append(1)
+            if len(reads) > 4:
+                raise RuntimeError("test end")
+            return np.zeros(engine.BLOCK, np.float32)
+        def write(self, pcm): pass
+        def abort_capture(self): pass
+        def close(self): pass
+
+    class Live:
+        def push(self, pcm):
+            pushes.append(1)
+            return pcm
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(live=lambda: Live())))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", None, power_mode=MODE_BALANCED)
+    worker.run()
+    assert len(pushes) == 4
