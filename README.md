@@ -295,6 +295,31 @@ application on a Windows machine with a microphone. The `CABLE Output`
 recording endpoint is **not** a substitute for a physical microphone:
 it captures audio sent to VB-CABLE, not your speech.
 
+## Experimental power saving
+
+In Settings > Power & Performance select **Balanced** and restart isolation.
+Maximum Quality (continuous inference) remains the default until real-hardware
+speech and power measurements validate the new mode. Balanced is available only
+with an enrolled voice profile. Automatic first-speaker mode remains continuous
+and retains its existing pass-through behavior during speaker selection.
+
+Balanced keeps ONNX loaded but skips inference in quiet periods. It uses peak
+10-ms RMS within each 40-ms block, a bounded adaptive noise floor, hysteresis,
+600-ms hangover, and 80-ms lookahead. The output has a fixed 120-ms logical PCM
+delay (including overlap-add staging; not an end-to-end latency measurement).
+No replay bursts or accumulating pre-roll delay are intended. The existing
+device/writer queues can still add latency or drop audio under overload.
+The stream is flushed once at sleep and retains its voice/LSTM state across
+segments. Output is always filtered PCM or silence in enrolled mode.
+
+The activity detector is not a speech classifier: loud steady noise may keep
+the model awake, and sufficiently quiet speech may be missed. Compare against
+Maximum Quality before enabling it for important calls. The UI reports model
+duty cycle (fraction of blocks sent to inference, excluding extra flush work),
+wake count, active-step wall time and FIFO depth; these are not CPU measurements.
+Comparison WAVs are not time-aligned; Balanced adds its fixed logical delay.
+No new model or native dependency is needed.
+
 ## Diagnostics: switch logging on or off
 
 Open **Settings → Diagnostics** and uncheck **Enable diagnostic file

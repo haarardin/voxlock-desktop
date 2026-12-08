@@ -20,6 +20,7 @@ import soundfile as sf
 from PySide6.QtCore import QThread, Signal
 
 from .devices import BLOCK, SAMPLE_RATE, make_session
+from .activity import ActivityGatedStream, MODE_BALANCED, MODE_CONTINUOUS, MODES
 from .model_store import local_model_directory, require_local_model, LocalModelError, ModelCheckCancelled
 
 logger = logging.getLogger(__name__)
@@ -174,11 +175,14 @@ class IsolationWorker(QThread):
     preview_saved = Signal(str, str)
 
     def __init__(self, microphone: str, output: str | None,
-                 voice_sample: str | None, parent=None):
+                 voice_sample: str | None, parent=None, *, power_mode=MODE_CONTINUOUS):
         super().__init__(parent)
         self.microphone = microphone
         self.output = output
         self.voice_sample = voice_sample
+        if power_mode not in MODES:
+            raise ValueError("Unsupported power mode")
+        self.power_mode = power_mode
         self.cancelled = threading.Event()
         self.session = None
         self.fifo = AudioFIFO(max_samples=SAMPLE_RATE // 2)
@@ -331,6 +335,10 @@ class IsolationWorker(QThread):
                 stream = model.stream(sample)
             else:
                 stream = model.live()  # May pass through other voices while enrolling.
+            gate = None
+            if self.voice_sample and self.power_mode == MODE_BALANCED:
+                gate = ActivityGatedStream(stream)
+                stream = gate
             self.session = make_session(self.microphone, self.output)
             self.session.open()
             logger.info("Audio capture and virtual output initialized")
@@ -346,11 +354,19 @@ class IsolationWorker(QThread):
                 "Windows": "VB-CABLE: choose CABLE Output as microphone",
             }[platform.system()])
             frames = 0
+            inference_wall_ms = 0.0
+            active_steps = 0
+            ui_interval = 3
             while not self.cancelled.is_set():
                 pcm = self.session.read()
+                before_work = gate.active_blocks + gate.flushes if gate else 0
                 t0 = time.monotonic()
                 filtered = np.asarray(stream.push(pcm), dtype=np.float32)
-                inference_ms = (time.monotonic() - t0) * 1000
+                elapsed_ms = (time.monotonic() - t0) * 1000
+                did_work = gate is None or gate.active_blocks + gate.flushes > before_work
+                if did_work:
+                    inference_wall_ms += elapsed_ms
+                    active_steps += 1
                 self.fifo.push(filtered)
 
                 if self._preview_request.is_set():
@@ -366,13 +382,19 @@ class IsolationWorker(QThread):
                         preview_raw, preview_clean = [], []
 
                 frames += 1
-                if frames % 3 == 0:
+                ui_interval = 15 if gate and gate.state == "sleep" else 3
+                if frames % ui_interval == 0:
                     self.levels.emit(level_db(pcm), level_db(filtered))
                 if frames % 25 == 0:
+                    mean_ms = inference_wall_ms / max(1, active_steps)
+                    activity = (f"{gate.state.title()} · model duty: {gate.duty_cycle:.0%} · "
+                                f"wakes: {gate.wakeups} · " if gate else "Continuous · ")
                     self.performance.emit(
-                        f"Inference: {inference_ms:.0f} ms / block · "
+                        activity + f"Active step: {mean_ms:.1f} ms · "
                         f"Buffered: {int(self.fifo.size * 1000 / SAMPLE_RATE)} ms"
                     )
+                    inference_wall_ms = 0.0
+                    active_steps = 0
                 if self._writer_error:
                     raise RuntimeError(self._writer_error)
         except Exception as exc:

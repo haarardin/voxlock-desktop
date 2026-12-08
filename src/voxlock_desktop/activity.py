@@ -1,0 +1,142 @@
+"""Conservative sound activity gating for an enrolled VoxLock stream.
+
+The model stays loaded. A fixed lookahead delays input instead of replaying
+old audio into an unbounded output FIFO. All output is model audio or zeros.
+"""
+from __future__ import annotations
+
+from collections import deque
+import math
+import numpy as np
+
+BLOCK = 640
+SAMPLE_RATE = 16000
+MODE_CONTINUOUS = "continuous"
+MODE_BALANCED = "balanced"
+MODES = (MODE_CONTINUOUS, MODE_BALANCED)
+LOOKAHEAD_BLOCKS = 2  # 80 ms, including quiet consonants before detection
+HANGOVER_BLOCKS = 15  # 600 ms after last detected sound
+OUTPUT_DELAY_BLOCKS = LOOKAHEAD_BLOCKS + 1  # 120 ms of logical PCM delay
+
+
+class AudioActivityDetector:
+    """Peak 10-ms RMS; adapt only while already quiet, with bounded thresholds.
+
+    This detects sound, not speakers or speech. Sustained loud noise keeps
+    inference running. Thresholds are deliberately conservative; whispering
+    below them can still be missed. Never adapt upwards during active audio.
+    """
+
+    def __init__(self):
+        self.floor_db = -70.0
+        self.quiet_blocks = HANGOVER_BLOCKS
+        self.active = False
+        self.state = "sleep"
+
+    @property
+    def wake_db(self):
+        return min(-52.0, max(-72.0, self.floor_db + 8.0))
+
+    def observe(self, pcm: np.ndarray) -> bool:
+        frames = pcm.reshape(4, 160)
+        # 10-ms subframes avoid averaging a short consonant over all 40 ms.
+        energy = float(np.max(np.mean(frames * frames, axis=1)))
+        if not math.isfinite(energy):
+            raise ValueError("Non-finite microphone audio")
+        db = 10.0 * math.log10(max(1e-10, energy))
+        threshold = self.wake_db - (4.0 if self.active else 0.0)
+        if db >= threshold:
+            self.quiet_blocks = 0
+            self.active = True
+            self.state = "active"
+        elif self.active:
+            self.quiet_blocks += 1
+            if self.quiet_blocks >= HANGOVER_BLOCKS:
+                self.active = False
+                self.state = "sleep"
+            else:
+                self.state = "hangover"
+        else:
+            self.state = "sleep"
+            # Digital zeros are not a meaningful room noise estimate.
+            if db > -95.0:
+                target = min(-60.0, max(-80.0, db))
+                self.floor_db += 0.04 * (target - self.floor_db)
+        return self.active
+
+
+class ActivityGatedStream:
+    """Sample-aligned bounded wrapper around VoxLock Stream.push/flush.
+
+    At tick n, process input n-2 and emit model timeline block n-1 (relative
+    to the delayed input). The two-block staging window accommodates the
+    upstream 24-ms overlap-add tail. Missing samples are silence; model
+    results that fall outside the contract fail closed instead of being
+    replayed late. No private upstream state is modified.
+    """
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.detector = AudioActivityDetector()
+        self.lookahead = deque(
+            (np.zeros(BLOCK, np.float32) for _ in range(LOOKAHEAD_BLOCKS))
+        )
+        self.pending = np.zeros(2 * BLOCK, np.float32)
+        self.tick = 0
+        self.cursor = 0
+        self.segment_open = False
+        self.active_blocks = 0
+        self.flushes = 0
+        self.wakeups = 0
+
+    @property
+    def state(self):
+        return self.detector.state
+
+    @property
+    def duty_cycle(self):
+        return self.active_blocks / max(1, self.tick)
+
+    def _stage(self, data, end):
+        audio = np.asarray(data, dtype=np.float32).reshape(-1)
+        if not np.all(np.isfinite(audio)):
+            raise RuntimeError("Non-finite model audio")
+        if not len(audio):
+            return
+        base = (self.tick - 1) * BLOCK
+        offset = self.cursor - base
+        if offset < 0 or offset + len(audio) > len(self.pending) or self.cursor + len(audio) > end:
+            raise RuntimeError("VoxLock output exceeded the fixed activity-gate latency contract")
+        self.pending[offset:offset + len(audio)] = audio
+        self.cursor += len(audio)
+
+    def push(self, pcm):
+        raw = np.asarray(pcm, dtype=np.float32)
+        if raw.shape != (BLOCK,):
+            raise ValueError("Activity gate requires 640-sample mono blocks")
+        if not np.all(np.isfinite(raw)):
+            raise ValueError("Non-finite microphone audio")
+        active = self.detector.observe(raw)
+        self.lookahead.append(raw.copy())
+        delayed = self.lookahead.popleft()
+        start = self.tick * BLOCK
+        if active:
+            if not self.segment_open:
+                self.segment_open = True
+                self.cursor = start
+                self.wakeups += 1
+            self._stage(self.stream.push(delayed), start + BLOCK)
+            self.active_blocks += 1
+        elif self.segment_open:
+            # Flush the previous segment's remaining filtered samples, never
+            # feed unprocessed input through. Upstream preserves LSTM + voice.
+            self._stage(self.stream.flush(), start)
+            if self.cursor != start:
+                raise RuntimeError("VoxLock flush did not complete the audio segment")
+            self.segment_open = False
+            self.flushes += 1
+        output = self.pending[:BLOCK].copy()
+        self.pending[:BLOCK] = self.pending[BLOCK:]
+        self.pending[BLOCK:] = 0
+        self.tick += 1
+        return output

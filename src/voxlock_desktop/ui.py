@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from .devices import is_linux, is_macos, is_windows, list_inputs, list_outputs
 from .engine import EnrollmentWorker, IsolationWorker, data_directory, profile_file
+from .activity import MODE_CONTINUOUS, MODE_BALANCED
 from .model_store import local_model_directory
 from . import macos_permissions
 from .logging_setup import (
@@ -379,6 +380,23 @@ class MainWindow(QMainWindow):
             "Keep your normal speakers/headphones as the system output.", "muted"
         ))
         layout.addWidget(details)
+        power, pw = card("Power & Performance")
+        self.power_mode = QComboBox()
+        self.power_mode.addItem("Maximum Quality (continuous)", MODE_CONTINUOUS)
+        self.power_mode.addItem("Balanced (experimental activity sleep)", MODE_BALANCED)
+        saved_mode = self.settings.value("power_mode", MODE_CONTINUOUS)
+        self.power_mode.setCurrentIndex(max(0, self.power_mode.findData(saved_mode)))
+        self.power_mode.currentIndexChanged.connect(
+            lambda _index: self.settings.setValue("power_mode", self.power_mode.currentData())
+        )
+        pw.addWidget(self.power_mode)
+        pw.addWidget(label(
+            "Balanced skips model inference during quiet periods while keeping the virtual "
+            "microphone alive. It adds a fixed 120 ms logical PCM delay and may miss very "
+            "quiet speech. Only applies to recorded voice profiles; automatic speaker "
+            "selection stays continuous. Changes apply on the next Start Isolation.", "small"
+        ))
+        layout.addWidget(power)
         model, ml = card("Local Model")
         model_path = label(str(local_model_directory()), "muted")
         model_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -698,7 +716,9 @@ class MainWindow(QMainWindow):
         self.settings.setValue("output", output or "")
         self._last_processing_error = None
         self._startup_in_progress = True
-        self.worker = IsolationWorker(microphone, output, sample, parent=self)
+        self.worker = IsolationWorker(
+            microphone, output, sample, parent=self, power_mode=self.power_mode.currentData()
+        )
         self.worker.ready.connect(self._processing_ready)
         self.worker.model_status.connect(self._model_loading_status)
         self.worker.levels.connect(self._levels)
