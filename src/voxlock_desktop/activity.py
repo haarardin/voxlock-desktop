@@ -9,8 +9,9 @@ from collections import deque
 import math
 import numpy as np
 
-BLOCK = 640
-SAMPLE_RATE = 16000
+from .devices import BLOCK, SAMPLE_RATE
+
+RMS_FRAME = SAMPLE_RATE // 100
 MODE_CONTINUOUS = "continuous"
 MODE_BALANCED = "balanced"
 MODES = (MODE_CONTINUOUS, MODE_BALANCED)
@@ -38,7 +39,7 @@ class AudioActivityDetector:
         return min(-52.0, max(-72.0, self.floor_db + 8.0))
 
     def observe(self, pcm: np.ndarray) -> bool:
-        frames = pcm.reshape(4, 160)
+        frames = pcm.reshape(-1, RMS_FRAME)
         # 10-ms subframes avoid averaging a short consonant over all 40 ms.
         energy = float(np.max(np.mean(frames * frames, axis=1)))
         if not math.isfinite(energy):
@@ -98,7 +99,9 @@ class ActivityGatedStream:
         return self.active_blocks / max(1, self.tick)
 
     def _stage(self, data, end):
-        audio = np.asarray(data, dtype=np.float32).reshape(-1)
+        audio = np.asarray(data, dtype=np.float32)
+        if audio.ndim != 1:
+            raise RuntimeError("VoxLock must return mono PCM")
         if not np.all(np.isfinite(audio)):
             raise RuntimeError("Non-finite model audio")
         if not len(audio):
@@ -126,6 +129,10 @@ class ActivityGatedStream:
                 self.cursor = start
                 self.wakeups += 1
             self._stage(self.stream.push(delayed), start + BLOCK)
+            # Never emit an incomplete due block and replay its missing
+            # samples later. The permitted upstream tail is one block.
+            if self.cursor < start:
+                raise RuntimeError("VoxLock missed the activity-gate output deadline")
             self.active_blocks += 1
         elif self.segment_open:
             # Flush the previous segment's remaining filtered samples, never

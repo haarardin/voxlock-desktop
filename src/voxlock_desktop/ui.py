@@ -798,6 +798,7 @@ class MainWindow(QMainWindow):
         self.refresh_button.setEnabled(True)
         self.auto_mode.setEnabled(True)
         self.preview_button.setEnabled(False)
+        self.performance.setText("Model: 24 ms algorithmic latency; end-to-end latency not measured")
 
     def _worker_finished(self):
         self._startup_in_progress = False

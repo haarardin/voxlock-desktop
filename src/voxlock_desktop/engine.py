@@ -20,7 +20,9 @@ import soundfile as sf
 from PySide6.QtCore import QThread, Signal
 
 from .devices import BLOCK, SAMPLE_RATE, make_session
-from .activity import ActivityGatedStream, MODE_BALANCED, MODE_CONTINUOUS, MODES
+from .activity import (
+    ActivityGatedStream, MODE_BALANCED, MODE_CONTINUOUS, MODES, OUTPUT_DELAY_BLOCKS,
+)
 from .model_store import local_model_directory, require_local_model, LocalModelError, ModelCheckCancelled
 
 logger = logging.getLogger(__name__)
@@ -314,6 +316,8 @@ class IsolationWorker(QThread):
         preview_raw: list[np.ndarray] = []
         preview_clean: list[np.ndarray] = []
         preview_left = 0
+        preview_delay = 0
+        preview_count = 5 * SAMPLE_RATE // BLOCK
         try:
             # Download is isolated in a killable child process with a hard
             # deadline. VoxLock itself never downloads or uses the HF cache.
@@ -356,7 +360,8 @@ class IsolationWorker(QThread):
             frames = 0
             inference_wall_ms = 0.0
             active_steps = 0
-            ui_interval = 3
+            cpu_mark = time.process_time()
+            wall_mark = time.monotonic()
             while not self.cancelled.is_set():
                 pcm = self.session.read()
                 before_work = gate.active_blocks + gate.flushes if gate else 0
@@ -371,26 +376,39 @@ class IsolationWorker(QThread):
 
                 if self._preview_request.is_set():
                     self._preview_request.clear()
-                    preview_left = int(5 * SAMPLE_RATE / BLOCK)
+                    preview_left = preview_count
+                    preview_delay = OUTPUT_DELAY_BLOCKS if gate else 0
                     preview_raw, preview_clean = [], []
                 if preview_left:
-                    preview_raw.append(pcm.copy())
-                    preview_clean.append(filtered.copy())
-                    preview_left -= 1
-                    if preview_left == 0:
-                        self._save_preview(preview_raw, preview_clean)
-                        preview_raw, preview_clean = [], []
+                    # Balanced's first three outputs refer to audio from before
+                    # the requested comparison. Skip those outputs and capture
+                    # the corresponding tail instead.
+                    if len(preview_raw) < preview_count:
+                        preview_raw.append(pcm.copy())
+                    if preview_delay:
+                        preview_delay -= 1
+                    else:
+                        preview_clean.append(filtered.copy())
+                        preview_left -= 1
+                        if preview_left == 0:
+                            self._save_preview(preview_raw, preview_clean)
+                            preview_raw, preview_clean = [], []
 
                 frames += 1
                 ui_interval = 15 if gate and gate.state == "sleep" else 3
                 if frames % ui_interval == 0:
                     self.levels.emit(level_db(pcm), level_db(filtered))
                 if frames % 25 == 0:
-                    mean_ms = inference_wall_ms / max(1, active_steps)
+                    mean_ms = inference_wall_ms / active_steps if active_steps else None
+                    active_time = f"{mean_ms:.1f} ms" if mean_ms is not None else "idle"
+                    cpu_now, wall_now = time.process_time(), time.monotonic()
+                    process_cpu = 100 * (cpu_now - cpu_mark) / max(1e-6, wall_now - wall_mark)
+                    cpu_mark, wall_mark = cpu_now, wall_now
                     activity = (f"{gate.state.title()} · model duty: {gate.duty_cycle:.0%} · "
                                 f"wakes: {gate.wakeups} · " if gate else "Continuous · ")
                     self.performance.emit(
-                        activity + f"Active step: {mean_ms:.1f} ms · "
+                        activity + f"Active step: {active_time} · "
+                        f"Process CPU: {process_cpu:.1f}% of one core · "
                         f"Buffered: {int(self.fifo.size * 1000 / SAMPLE_RATE)} ms"
                     )
                     inference_wall_ms = 0.0
@@ -420,7 +438,8 @@ class IsolationWorker(QThread):
         directory.mkdir(parents=True, exist_ok=True)
         source = np.concatenate(raw) if raw else np.empty(0, np.float32)
         target = np.concatenate(clean) if clean else np.empty(0, np.float32)
-        # Model is delayed ~24ms: retain the actual result, do not fake alignment.
+        # Balanced comparisons are aligned by the fixed PCM timeline above.
+        # Continuous retains actual variable-length upstream model output.
         raw_path = directory / "before.wav"
         clean_path = directory / "after.wav"
         write_private_wav(raw_path, source)

@@ -90,19 +90,42 @@ def main() -> None:
             if not np.all(np.isfinite(result)) or not len(result):
                 raise RuntimeError("Model inference smoke test returned invalid audio")
             # Verify real upstream push/flush behavior with the fixed-delay gate.
-            from .activity import ActivityGatedStream, BLOCK
+            from .activity import (
+                ActivityGatedStream, BLOCK, HANGOVER_BLOCKS, LOOKAHEAD_BLOCKS,
+                OUTPUT_DELAY_BLOCKS,
+            )
             gate = ActivityGatedStream(model.stream(sample))
             silence = np.zeros(BLOCK, dtype=np.float32)
             voiced = sample[:BLOCK]
+            cycle = [silence] * 5 + [voiced] * 8 + [silence] * 25
+            outputs = []
             for _ in range(2):
-                for block in [silence] * 5 + [voiced] * 8 + [silence] * 25:
+                for block in cycle:
                     output = gate.push(block)
                     if output.shape != (BLOCK,) or not np.all(np.isfinite(output)):
                         raise RuntimeError("Activity gate output contract failed")
+                    outputs.append(output)
                 if gate.state != "sleep" or np.any(output):
                     raise RuntimeError("Activity gate failed to return to silence")
             if gate.wakeups != 2 or gate.flushes != 2 or gate.active_blocks >= gate.tick:
                 raise RuntimeError("Activity gate did not skip quiet inference")
+
+            # Independent reference: explicitly segment the known stimulus,
+            # preserve the same enrolled voice and LSTM, and compare the
+            # actual waveform on its expected fixed-delay timeline.
+            reference = model.stream(sample)
+            expected = np.zeros(len(outputs) * BLOCK, dtype=np.float32)
+            first = 5 - LOOKAHEAD_BLOCKS
+            stop = 5 + 8 + HANGOVER_BLOCKS - 1 - LOOKAHEAD_BLOCKS
+            for i in range(2):
+                pieces = [reference.push(block) for block in cycle[first:stop]]
+                pieces.append(reference.flush())
+                segment = np.concatenate(pieces)
+                if len(segment) != (stop - first) * BLOCK:
+                    raise RuntimeError("Reference segment length mismatch")
+                offset = (i * len(cycle) + first + OUTPUT_DELAY_BLOCKS) * BLOCK
+                expected[offset:offset + len(segment)] = segment
+            np.testing.assert_allclose(np.concatenate(outputs), expected, atol=1e-5, rtol=1e-4)
             if sys.stdout is not None:
                 print(f"Activity gate smoke passed: duty={gate.duty_cycle:.1%}, wakes={gate.wakeups}", flush=True)
             logger.info("Offline ONNX model loaded successfully: %s", model_dir)

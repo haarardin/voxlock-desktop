@@ -191,3 +191,34 @@ def test_logging_switch_can_disable_and_delete_without_writing_logs(monkeypatch)
         else:
             settings.remove(LOGGING_SETTING_KEY)
         settings.sync()
+
+
+def test_power_mode_persists_and_unknown_value_defaults_to_continuous():
+    from PySide6.QtCore import QSettings
+    from voxlock_desktop.activity import MODE_BALANCED, MODE_CONTINUOUS
+
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings("VoxLock", "VoxLockDesktop")
+    old_present = settings.contains("power_mode")
+    old_value = settings.value("power_mode")
+    windows = []
+    try:
+        settings.setValue("power_mode", "unknown")
+        first = MainWindow(enable_tray=False)
+        windows.append(first)
+        assert first.power_mode.currentData() == MODE_CONTINUOUS
+        first.power_mode.setCurrentIndex(first.power_mode.findData(MODE_BALANCED))
+        settings.sync()
+        assert settings.value("power_mode") == MODE_BALANCED
+        second = MainWindow(enable_tray=False)
+        windows.append(second)
+        assert second.power_mode.currentData() == MODE_BALANCED
+    finally:
+        for window in windows:
+            window.deleteLater()
+        app.processEvents()
+        if old_present:
+            settings.setValue("power_mode", old_value)
+        else:
+            settings.remove("power_mode")
+        settings.sync()

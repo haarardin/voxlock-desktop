@@ -141,3 +141,23 @@ def test_nonfinite_model_output_is_rejected():
     gate = ActivityGatedStream(DelayedModel(lambda x: np.full_like(x, np.nan)))
     with pytest.raises(RuntimeError, match="Non-finite model audio"):
         gate.push(block(.1))
+
+
+def test_incomplete_due_block_fails_before_emitting_partial_output():
+    class SlowModel:
+        def push(self, pcm):
+            return np.zeros(0, np.float32)
+
+    gate = ActivityGatedStream(SlowModel())
+    assert not gate.push(block(.1)).any()
+    with pytest.raises(RuntimeError, match="output deadline"):
+        gate.push(block(.1))
+
+
+def test_non_mono_model_output_is_rejected():
+    class StereoModel:
+        def push(self, pcm):
+            return np.zeros((2, BLOCK // 2), np.float32)
+
+    with pytest.raises(RuntimeError, match="mono PCM"):
+        ActivityGatedStream(StereoModel()).push(block(.1))

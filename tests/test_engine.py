@@ -171,3 +171,46 @@ def test_auto_selection_stays_continuous_even_with_balanced_setting(monkeypatch)
     worker = engine.IsolationWorker("0", "2", None, power_mode=MODE_BALANCED)
     worker.run()
     assert len(pushes) == 4
+
+
+def test_balanced_comparison_is_aligned_and_excludes_pre_request_audio(monkeypatch):
+    from voxlock_desktop.activity import MODE_BALANCED, OUTPUT_DELAY_BLOCKS
+    recorded = []
+    count = 5 * engine.SAMPLE_RATE // engine.BLOCK
+    start = 6
+
+    class Session:
+        index = 0
+        def open(self): pass
+        def read(self):
+            if self.index == start:
+                worker.request_preview()
+            if self.index >= start + count + OUTPUT_DELAY_BLOCKS:
+                raise RuntimeError("test end")
+            pcm = np.full(engine.BLOCK, .1 + self.index / 1000, np.float32)
+            self.index += 1
+            return pcm
+        def write(self, pcm): pass
+        def abort_capture(self): pass
+        def close(self): pass
+
+    class Model:
+        def push(self, pcm):
+            return pcm * .5
+        def flush(self):
+            return np.empty(0, np.float32)
+
+    monkeypatch.setitem(sys.modules, "voxlock", SimpleNamespace(
+        VoxLock=lambda **kw: SimpleNamespace(stream=lambda sample: Model()),
+        load_audio=lambda path: np.ones(3 * engine.SAMPLE_RATE, np.float32)))
+    monkeypatch.setattr(engine.IsolationWorker, "_ensure_model", lambda self: "/test")
+    monkeypatch.setattr(engine, "make_session", lambda *args: Session())
+    worker = engine.IsolationWorker("0", "2", "profile.wav", power_mode=MODE_BALANCED)
+    monkeypatch.setattr(worker, "_save_preview",
+                        lambda raw, clean: recorded.append((np.concatenate(raw), np.concatenate(clean))))
+    worker.run()
+    assert len(recorded) == 1
+    raw, clean = recorded[0]
+    assert len(raw) == len(clean) == 5 * engine.SAMPLE_RATE
+    np.testing.assert_array_equal(raw[:engine.BLOCK], np.full(engine.BLOCK, .106, np.float32))
+    np.testing.assert_array_equal(clean, raw * .5)

@@ -316,8 +316,14 @@ The activity detector is not a speech classifier: loud steady noise may keep
 the model awake, and sufficiently quiet speech may be missed. Compare against
 Maximum Quality before enabling it for important calls. The UI reports model
 duty cycle (fraction of blocks sent to inference, excluding extra flush work),
-wake count, active-step wall time and FIFO depth; these are not CPU measurements.
-Comparison WAVs are not time-aligned; Balanced adds its fixed logical delay.
+wake count, active-step wall time and FIFO depth. A separate process CPU
+measurement uses process CPU time divided by elapsed time (100% means one
+fully utilized logical core); it includes the GUI and audio threads but not
+external audio-server processes. Model duty cycle is not CPU utilization.
+Balanced comparison WAVs cover the same requested five-second PCM interval
+by waiting for the delayed output tail; Continuous retains the original
+variable-length model output. Neither is an end-to-end device latency test.
+The VoxLock package is pinned to 1.3.1, the verified push/flush API version.
 No new model or native dependency is needed.
 
 ### Measure processing CPU

@@ -26,14 +26,23 @@ def benchmark(model, profile, blocks, balanced):
     processor = gate if gate is not None else stream
     cpu_start = time.process_time()
     wall_start = time.perf_counter()
+    output_samples = 0
     for block in blocks:
-        out = processor.push(block)
-        if not np.all(np.isfinite(out)):
-            raise RuntimeError("Model produced non-finite audio")
+        out = np.asarray(processor.push(block))
+        if out.ndim != 1 or not np.all(np.isfinite(out)):
+            raise RuntimeError("Model produced invalid audio")
+        if gate is not None and len(out) != BLOCK:
+            raise RuntimeError("Balanced did not produce a complete output block")
+        output_samples += len(out)
     if gate is None:
-        stream.flush()
+        tail = np.asarray(stream.flush())
+        if tail.ndim != 1 or not np.all(np.isfinite(tail)):
+            raise RuntimeError("Model produced invalid flush audio")
+        output_samples += len(tail)
     elif gate.state != "sleep":
         raise RuntimeError("Benchmark tail did not bring activity gate to sleep")
+    if output_samples != len(blocks) * BLOCK:
+        raise RuntimeError("Benchmark output sample count mismatch")
     wall = time.perf_counter() - wall_start
     cpu = time.process_time() - cpu_start
     return {
