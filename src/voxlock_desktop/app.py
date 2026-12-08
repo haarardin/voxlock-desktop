@@ -89,6 +89,68 @@ def main() -> None:
             result = stream.push(sample[:16000])
             if not np.all(np.isfinite(result)) or not len(result):
                 raise RuntimeError("Model inference smoke test returned invalid audio")
+            # Verify real upstream push/flush behavior with the fixed-delay gate.
+            from .activity import (
+                ActivityGatedStream, BLOCK, HANGOVER_BLOCKS, LOOKAHEAD_BLOCKS,
+                OUTPUT_DELAY_BLOCKS,
+            )
+            gate = ActivityGatedStream(model.stream(sample))
+            silence = np.zeros(BLOCK, dtype=np.float32)
+            voiced = sample[:BLOCK]
+            cycle = [silence] * 5 + [voiced] * 8 + [silence] * 25
+            outputs = []
+            for _ in range(2):
+                for block in cycle:
+                    output = gate.push(block)
+                    if output.shape != (BLOCK,) or not np.all(np.isfinite(output)):
+                        raise RuntimeError("Activity gate output contract failed")
+                    outputs.append(output)
+                if gate.state != "sleep" or np.any(output):
+                    raise RuntimeError("Activity gate failed to return to silence")
+            if gate.wakeups != 2 or gate.flushes != 2 or gate.active_blocks >= gate.tick:
+                raise RuntimeError("Activity gate did not skip quiet inference")
+
+            # Independent reference: explicitly segment the known stimulus,
+            # preserve the same enrolled voice and LSTM, and compare the
+            # actual waveform on its expected fixed-delay timeline.
+            reference = model.stream(sample)
+            expected = np.zeros(len(outputs) * BLOCK, dtype=np.float32)
+            first = 5 - LOOKAHEAD_BLOCKS
+            stop = 5 + 8 + HANGOVER_BLOCKS - 1 - LOOKAHEAD_BLOCKS
+            for i in range(2):
+                pieces = [reference.push(block) for block in cycle[first:stop]]
+                pieces.append(reference.flush())
+                segment = np.concatenate(pieces)
+                if len(segment) != (stop - first) * BLOCK:
+                    raise RuntimeError("Reference segment length mismatch")
+                offset = (i * len(cycle) + first + OUTPUT_DELAY_BLOCKS) * BLOCK
+                expected[offset:offset + len(segment)] = segment
+            actual = np.concatenate(outputs)
+            if not np.allclose(actual, expected, atol=1e-5, rtol=1e-4):
+                raise RuntimeError("Activity gate output differs from the reference segments")
+            if sys.stdout is not None:
+                print(f"Activity gate smoke passed: duty={gate.duty_cycle:.1%}, wakes={gate.wakeups}", flush=True)
+
+            # A bounded, synthetic quiet-period CPU comparison is informative
+            # only; hardware/OS scheduling differences must not fail the build.
+            import time
+            idle_model = model.stream(sample)
+            idle_gate = ActivityGatedStream(model.stream(sample))
+            start = time.process_time()
+            for _ in range(100):
+                idle_model.push(silence)
+            idle_model.flush()
+            continuous_cpu = time.process_time() - start
+            start = time.process_time()
+            for _ in range(100):
+                if np.any(idle_gate.push(silence)):
+                    raise RuntimeError("Quiet gate produced non-silent audio")
+            gated_cpu = time.process_time() - start
+            if idle_gate.active_blocks or idle_gate.flushes:
+                raise RuntimeError("Quiet gate invoked the model")
+            if sys.stdout is not None:
+                print(f"Synthetic 4s silence CPU: continuous={continuous_cpu:.4f}s, "
+                      f"balanced={gated_cpu:.4f}s (processing only)", flush=True)
             logger.info("Offline ONNX model loaded successfully: %s", model_dir)
             if sys.stdout is not None:
                 print(f"ONNX inference smoke passed: {len(result)} finite samples", flush=True)

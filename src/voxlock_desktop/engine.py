@@ -20,6 +20,10 @@ import soundfile as sf
 from PySide6.QtCore import QThread, Signal
 
 from .devices import BLOCK, SAMPLE_RATE, make_session
+from .activity import (
+    ActivityGatedStream, MODE_BALANCED, MODE_CONTINUOUS, MODES, OUTPUT_DELAY_BLOCKS,
+    DEFAULT_SLEEP_DB, DEFAULT_WAKE_DB, validate_thresholds,
+)
 from .model_store import local_model_directory, require_local_model, LocalModelError, ModelCheckCancelled
 
 logger = logging.getLogger(__name__)
@@ -174,11 +178,17 @@ class IsolationWorker(QThread):
     preview_saved = Signal(str, str)
 
     def __init__(self, microphone: str, output: str | None,
-                 voice_sample: str | None, parent=None):
+                 voice_sample: str | None, parent=None, *, power_mode=MODE_CONTINUOUS,
+                 sleep_db=DEFAULT_SLEEP_DB, wake_db=DEFAULT_WAKE_DB):
         super().__init__(parent)
         self.microphone = microphone
         self.output = output
         self.voice_sample = voice_sample
+        if power_mode not in MODES:
+            raise ValueError("Unsupported power mode")
+        self.power_mode = power_mode
+        validate_thresholds(sleep_db, wake_db)
+        self.sleep_db, self.wake_db = sleep_db, wake_db
         self.cancelled = threading.Event()
         self.session = None
         self.fifo = AudioFIFO(max_samples=SAMPLE_RATE // 2)
@@ -309,7 +319,10 @@ class IsolationWorker(QThread):
     def run(self):
         preview_raw: list[np.ndarray] = []
         preview_clean: list[np.ndarray] = []
-        preview_left = 0
+        preview_start = None
+        preview_clean_samples = 0
+        preview_count = 5 * SAMPLE_RATE // BLOCK
+        preview_samples = preview_count * BLOCK
         try:
             # Download is isolated in a killable child process with a hard
             # deadline. VoxLock itself never downloads or uses the HF cache.
@@ -331,6 +344,12 @@ class IsolationWorker(QThread):
                 stream = model.stream(sample)
             else:
                 stream = model.live()  # May pass through other voices while enrolling.
+            gate = None
+            if self.voice_sample and self.power_mode == MODE_BALANCED:
+                gate = ActivityGatedStream(
+                    stream, sleep_db=self.sleep_db, wake_db=self.wake_db
+                )
+                stream = gate
             self.session = make_session(self.microphone, self.output)
             self.session.open()
             logger.info("Audio capture and virtual output initialized")
@@ -346,35 +365,98 @@ class IsolationWorker(QThread):
                 "Windows": "VB-CABLE: choose CABLE Output as microphone",
             }[platform.system()])
             frames = 0
+            # Enrolled Stream.push returns a contiguous, variable-length prefix.
+            # The activity gate instead emits fixed blocks with leading silence.
+            output_cursor = -OUTPUT_DELAY_BLOCKS * BLOCK if gate else 0
+            inference_wall_ms = 0.0
+            active_steps = 0
+            cpu_mark = time.process_time()
+            wall_mark = time.monotonic()
             while not self.cancelled.is_set():
-                pcm = self.session.read()
+                pcm = np.asarray(self.session.read(), dtype=np.float32)
+                if self.cancelled.is_set():
+                    break
+                if pcm.shape != (BLOCK,) or not np.all(np.isfinite(pcm)):
+                    raise RuntimeError("Capture returned invalid mono PCM")
+                before_work = gate.active_blocks + gate.flushes if gate else 0
                 t0 = time.monotonic()
                 filtered = np.asarray(stream.push(pcm), dtype=np.float32)
-                inference_ms = (time.monotonic() - t0) * 1000
+                elapsed_ms = (time.monotonic() - t0) * 1000
+                if self.cancelled.is_set():
+                    break
+                if filtered.ndim != 1 or not np.all(np.isfinite(filtered)):
+                    raise RuntimeError("Model returned invalid mono PCM")
+                input_start = frames * BLOCK
+                output_end = output_cursor + len(filtered)
+                if self.voice_sample and output_end > input_start + BLOCK:
+                    raise RuntimeError("Model returned audio beyond the captured timeline")
+                did_work = gate is None or gate.active_blocks + gate.flushes > before_work
+                if did_work:
+                    inference_wall_ms += elapsed_ms
+                    active_steps += 1
                 self.fifo.push(filtered)
 
                 if self._preview_request.is_set():
                     self._preview_request.clear()
-                    preview_left = int(5 * SAMPLE_RATE / BLOCK)
+                    preview_start = input_start
+                    preview_clean_samples = 0
                     preview_raw, preview_clean = [], []
-                if preview_left:
-                    preview_raw.append(pcm.copy())
-                    preview_clean.append(filtered.copy())
-                    preview_left -= 1
-                    if preview_left == 0:
+                if preview_start is not None:
+                    if len(preview_raw) < preview_count:
+                        preview_raw.append(pcm.copy())
+                    if self.voice_sample:
+                        # Intersect the actual emitted PCM interval with the
+                        # requested input interval. This also handles partial
+                        # chunks and the gate's initial negative timeline.
+                        lo = max(preview_start, output_cursor)
+                        hi = min(preview_start + preview_samples, output_end)
+                        if hi > lo:
+                            piece = filtered[lo - output_cursor:hi - output_cursor].copy()
+                            preview_clean.append(piece)
+                            preview_clean_samples += len(piece)
+                        complete = (len(preview_raw) == preview_count
+                                    and preview_clean_samples == preview_samples)
+                    else:
+                        # Automatic enrollment has no verified timeline
+                        # contract; preserve the legacy comparison behavior.
+                        preview_clean.append(filtered.copy())
+                        complete = len(preview_raw) == preview_count
+                    if complete:
                         self._save_preview(preview_raw, preview_clean)
                         preview_raw, preview_clean = [], []
+                        preview_start = None
+                    elif self.voice_sample and input_start >= preview_start + preview_samples + SAMPLE_RATE:
+                        raise RuntimeError("Model did not complete the comparison audio interval")
 
+                output_cursor = output_end
                 frames += 1
-                if frames % 3 == 0:
+                ui_interval = 15 if gate and gate.state == "sleep" else 3
+                if frames % ui_interval == 0:
                     self.levels.emit(level_db(pcm), level_db(filtered))
                 if frames % 25 == 0:
+                    mean_ms = inference_wall_ms / active_steps if active_steps else None
+                    active_time = f"{mean_ms:.1f} ms" if mean_ms is not None else "idle"
+                    cpu_now, wall_now = time.process_time(), time.monotonic()
+                    process_cpu = 100 * (cpu_now - cpu_mark) / max(1e-6, wall_now - wall_mark)
+                    cpu_mark, wall_mark = cpu_now, wall_now
+                    activity = (f"{gate.state.title()} · model duty: {gate.duty_cycle:.0%} · "
+                                f"wakes: {gate.wakeups} · "
+                                f"Detector: {gate.detector.last_peak_db:.1f} dBFS "
+                                f"(sleep {gate.detector.sleep_db:g}, wake {gate.detector.wake_db:g}) · "
+                                if gate else "Continuous · ")
                     self.performance.emit(
-                        f"Inference: {inference_ms:.0f} ms / block · "
+                        activity + f"Active step: {active_time} · "
+                        f"Process CPU: {process_cpu:.1f}% of one core · "
                         f"Buffered: {int(self.fifo.size * 1000 / SAMPLE_RATE)} ms"
                     )
+                    inference_wall_ms = 0.0
+                    active_steps = 0
                 if self._writer_error:
                     raise RuntimeError(self._writer_error)
+            # A playback failure can cancel capture/inference without causing
+            # read() itself to raise. Preserve its diagnostic on that path too.
+            if self._writer_error:
+                raise RuntimeError(self._writer_error)
         except Exception as exc:
             if not self.cancelled.is_set() or self._writer_error:
                 logger.exception("VoxLock processing stopped with an error")
@@ -398,7 +480,8 @@ class IsolationWorker(QThread):
         directory.mkdir(parents=True, exist_ok=True)
         source = np.concatenate(raw) if raw else np.empty(0, np.float32)
         target = np.concatenate(clean) if clean else np.empty(0, np.float32)
-        # Model is delayed ~24ms: retain the actual result, do not fake alignment.
+        # Enrolled comparisons are aligned by the actual model PCM timeline.
+        # Automatic enrollment retains its legacy variable-length output.
         raw_path = directory / "before.wav"
         clean_path = directory / "after.wav"
         write_private_wav(raw_path, source)

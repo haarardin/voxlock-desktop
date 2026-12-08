@@ -4,14 +4,28 @@ Native desktop UI for **local, real-time voice isolation** on Linux, Windows and
 Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock) and built with
 Python, PySide6 and ONNX Runtime.
 
-**Status: manually testable MVP.** The source-based app's Linux microphone
-capture and speaker isolation have been tested on Debian 13 by the project
-owner. Linux package installation and Windows hardware/audio are pending
-manual checks; workflow smoke tests only verify executable startup.
+**Status: MVP with experimental power saving.** The project owner has tested
+source-based microphone capture and target-speaker isolation on Debian 13.
+CI covers unit tests, packaged startup and real ONNX inference on Linux,
+Windows and both macOS architectures. Physical audio quality, driver routing
+and battery savings are not established by CI.
 
-## On-demand app-local model (PR #2)
+## What's new in v0.0.4
 
-This branch uses a **small installer**, with no model weights in Git or CI.
+- Opt-in **Balanced** mode skips expensive inference during quiet periods.
+- Manually tune sleep and wake thresholds in Settings > Power & Performance.
+  Defaults: **-53 / -48 dBFS**, respectively; 1 dB steps, no automatic calibration.
+- View actual detector peak, running thresholds, model duty and process CPU.
+- Sample-aligned five-second comparison recordings in both enrolled modes.
+- More robust model PCM validation, cancellation and Windows capture handling.
+
+**Maximum Quality remains the default.** See [power saving and tuning](#experimental-power-saving)
+and the [v0.0.4 release notes](packaging/release-notes-v0.0.4.md).
+
+## On-demand app-local model
+
+Installers do not bundle model weights. CI downloads them temporarily to
+test real inference; weights are not committed to Git or included in artifacts.
 When you first click **Start processing**, VoxLock Desktop looks for the pinned
 INT8 ONNX files in its app-local model folder. If they are absent or damaged,
 it downloads them directly from Hugging Face into that folder (not the global
@@ -37,18 +51,22 @@ Model folders:
 weights therefore use the writable per-user application data folder. Set
 `VOXLOCK_MODEL_DIR` to an absolute writable path to override this behavior.
 
-**Important:** this feature is in PR #2. The already published **v0.0.1
-Release is unchanged** and still uses Hugging Face's cache.
+## GitHub Release v0.0.4
 
-## GitHub Release v0.0.2
+Download the appropriate installer and SHA-256 checksum from
+[GitHub Releases](https://github.com/haarardin/voxlock-desktop/releases/tag/v0.0.4).
+The release workflow publishes only after all three build/test workflows
+succeed on the exact release commit and installer checksums are verified.
 
-Stable downloads are attached to the [v0.0.2 release](https://github.com/haarardin/voxlock-desktop/releases/tag/v0.0.2).
-The Windows EXE and Linux DEB are self-contained applications; the ONNX
-model is downloaded at first use, and Windows still requires a separately
-installed VB-CABLE driver. The release is **unsigned**.
+- Debian amd64: `voxlock-desktop_0.0.4-1_amd64.deb`
+- Windows x64: `VoxLockDesktop-0.0.4-windows-x64-setup.exe`
+- macOS Apple Silicon: `VoxLockDesktop-0.0.4-macos-arm64.dmg`
+- macOS Intel: `VoxLockDesktop-0.0.4-macos-x86_64.dmg`
 
-**Development build version:** `0.0.3` (PR #3). The tagged `v0.0.1` and
-`v0.0.2` releases remain unchanged; use CI artifacts to test this PR.
+Installers are self-contained; model weights download on first use.
+Windows requires VB-CABLE separately; macOS requires BlackHole 2ch.
+Windows installers are unsigned; macOS is ad-hoc signed, not notarized.
+Previous releases remain unchanged.
 
 ## macOS (Apple Silicon and Intel, experimental)
 
@@ -64,7 +82,7 @@ previously passing dependency range. The Intel workaround must pass the
 native import and frozen-app smoke tests before the installer is accepted.
 Install a virtual audio driver separately:
 
-1. Download the matching DMG from the [macOS CI workflow](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-macos.yml).
+1. Download the matching DMG from [v0.0.4 Releases](https://github.com/haarardin/voxlock-desktop/releases/tag/v0.0.4), or the matching [macOS CI artifact](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-macos.yml) for development testing.
 2. Open it and drag VoxLockDesktop.app into Applications.
 3. Install [BlackHole 2ch](https://existential.audio/blackhole/) (or
    `brew install --cask blackhole-2ch` if you already use Homebrew).
@@ -103,11 +121,11 @@ end-to-end isolation require manual MacBook testing; CI cannot establish them.
 The CI workflow **Build Linux DEB and Windows installer** builds two x64
 installers from the current branch and uploads them as workflow artifacts.
 See [Actions / Build Linux DEB and Windows installer](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-installers.yml).
-Select the latest successful run on `feat/macos-desktop` (PR #3)
-and download its artifacts:
+For development testing, select a successful run for the branch and commit
+you want to test and download its artifacts. Release v0.0.4 uses the following filenames:
 
-- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.3-1_amd64.deb`
-- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.3-windows-x64-setup.exe`
+- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.4-1_amd64.deb`
+- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.4-windows-x64-setup.exe`
 
 GitHub may require a signed-in account to download workflow artifacts.
 Artifacts are available for 30 days; the `.exe` and `.deb` are inside
@@ -116,7 +134,7 @@ the respective downloaded ZIP archives.
 ### Install the DEB on Debian 13 KDE
 
 ```bash
-sudo apt install ./voxlock-desktop_0.0.3-1_amd64.deb
+sudo apt install ./voxlock-desktop_0.0.4-1_amd64.deb
 voxlock-desktop
 # Or launch VoxLock Desktop from KDE's application menu.
 ```
@@ -133,7 +151,7 @@ sudo apt purge voxlock-desktop
 ### Install the EXE on Windows 10/11 x64
 
 1. Download and unpack the Windows workflow artifact.
-2. Run `VoxLockDesktop-0.0.3-windows-x64-setup.exe`.
+2. Run `VoxLockDesktop-0.0.4-windows-x64-setup.exe`.
 3. Install VoxLock Desktop into your user profile; no Python or Git required.
 4. Install [VB-CABLE](https://vb-audio.com/Cable/) separately
    (it is a virtual audio driver, **not included** in the installer).
@@ -147,9 +165,8 @@ GitHub Actions run. The app creates Start Menu shortcuts and offers a
 desktop shortcut, and it can be uninstalled through Windows Settings.
 User voice profiles remain after uninstall.
 
-The existing v0.0.1 Release downloads model weights into the Hugging Face
-cache. This feature branch uses a cancellable download to the app-local folder
-instead, without bundling large weights in the installer.
+Since v0.0.2, model weights download to the app-local folder rather than
+the global Hugging Face cache. Existing user profiles are retained on upgrade.
 
 ### Build installers locally
 
@@ -187,7 +204,7 @@ sudo apt update
 sudo apt install python3-venv pulseaudio-utils
 git clone https://github.com/haarardin/voxlock-desktop.git
 cd voxlock-desktop
-git checkout feat/cross-platform-desktop-mvp
+git checkout main
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -207,13 +224,30 @@ Hugging Face global cache, or ONNX files committed to Git are necessary.
    locally saved before/after WAVs using the interface.
 5. Stop the app when finished; its virtual audio modules are unloaded.
 
+### Run directly from Python (no application package installation)
+
+From the repository root, with the runtime dependencies already installed
+in a virtual environment:
+
+```bash
+source .venv/bin/activate
+export PYTHONPATH="$PWD/src"
+python -m voxlock_desktop --download-model
+python -m voxlock_desktop --smoke-model
+python -m voxlock_desktop --debug --no-tray
+```
+
+If needed, install only runtime dependencies in the venv:
+`python -m pip install "PySide6>=6.6,<7" "numpy>=1.24" "soxr>=0.3" "soundfile>=0.12" "voxlock==1.3.1"`.
+No PyInstaller build or DEB installation is required.
+
 ## Debugging startup or missing voice recordings (Debian)
 
-Use the branch from PR #1 (not a local branch based on main):
+Update the main branch (or check out the specific release tag to reproduce a release):
 
 ~~~bash
 git fetch origin
-git switch feat/cross-platform-desktop-mvp
+git switch main
 git pull --ff-only
 source .venv/bin/activate
 python -m pip install -e .
@@ -260,7 +294,7 @@ In PowerShell:
 ~~~powershell
 git clone https://github.com/haarardin/voxlock-desktop.git
 cd voxlock-desktop
-git checkout feat/cross-platform-desktop-mvp
+git checkout main
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
@@ -294,6 +328,96 @@ microphone passthrough / redirection in the virtual machine, or run the
 application on a Windows machine with a microphone. The `CABLE Output`
 recording endpoint is **not** a substitute for a physical microphone:
 it captures audio sent to VB-CABLE, not your speech.
+
+## Experimental power saving
+
+In Settings > Power & Performance select **Balanced** and restart isolation.
+Maximum Quality (continuous inference) remains the default until real-hardware
+speech and power measurements validate the new mode. Balanced is available only
+with an enrolled voice profile. Automatic first-speaker mode remains continuous
+and retains its existing pass-through behavior during speaker selection.
+
+Balanced keeps ONNX loaded but skips inference in quiet periods. It uses peak
+10-ms RMS within each 40-ms block, manually configured thresholds, hysteresis,
+600-ms hangover, and 80-ms lookahead. The output has a fixed 120-ms logical PCM
+delay (including overlap-add staging; not an end-to-end latency measurement).
+No replay bursts or accumulating pre-roll delay are intended. The existing
+device/writer queues can still add latency or drop audio under overload.
+The stream is flushed once at sleep and retains its voice/LSTM state across
+segments. Output is always filtered PCM or silence in enrolled mode.
+
+In Settings > Power & Performance, Balanced exposes a manual activity range
+(default **sleep below -53 dBFS**, **wake at or above -48 dBFS**).
+Both thresholds can be adjusted in 1 dB steps within -95 to 0 dBFS, with
+sleep strictly below wake. Between the thresholds the detector retains its
+current active/sleep decision; falling below the sleep threshold for 600 ms
+allows inference to sleep. Settings persist, apply on the next Start Isolation,
+and can be reset. There is no automatic noise-floor adaptation. If room
+noise is near -50 dBFS, try sleep -46 and wake -42 dBFS, and verify quiet speech.
+The detector measures peak 10-ms RMS, not the full-block level shown in the
+Original Audio graph. The performance status reports the most recent detector
+level and the thresholds actually used by the running session, so users can
+tune the manual range without confusing the two different RMS measurements.
+
+### Tune Balanced for your microphone
+
+1. Record your voice profile; leave automatic first-speaker selection off.
+2. Select Balanced and restart isolation. Observe the Detector reading while silent.
+3. If ambient noise prevents sleep after speaking, raise the sleep threshold
+   above the ambient peak and keep wake above sleep. For example, try -46 / -42
+   dBFS for a -50 dBFS background, then retest with real microphone peaks.
+4. Stop and start isolation after changes. Verify that inference returns to
+   Sleep, then resumes without clipping the beginning of your speech.
+5. Check quiet speech and competing voices against Maximum Quality. Reset
+   the range if necessary; switch back to Maximum Quality if quality suffers.
+
+The two thresholds form hysteresis: at or above wake starts inference;
+below sleep for 600 ms permits sleep. Values between them retain the current
+active/sleep decision. This is manual energy gating, not a VAD or speaker classifier.
+
+The activity detector is not a speech classifier: loud steady noise may keep
+the model awake, and sufficiently quiet speech may be missed. Compare against
+Maximum Quality before enabling it for important calls. The UI reports model
+duty cycle (fraction of blocks sent to inference, excluding extra flush work),
+wake count, active-step wall time and FIFO depth. A separate process CPU
+measurement uses process CPU time divided by elapsed time (100% means one
+fully utilized logical core); it includes the GUI and audio threads but not
+external audio-server processes. Model duty cycle is not CPU utilization.
+With a recorded voice profile, comparison WAVs in both Balanced and Maximum
+Quality cover the same requested five-second PCM interval. The worker waits
+for the delayed output tail and slices variable-length model output by its
+sample position. Automatic first-speaker mode retains its original comparison
+behavior; alignment is not guaranteed in that mode. Neither comparison is
+an end-to-end device latency test. Invalid model PCM stops processing instead
+of entering the playback FIFO. On Windows, a reported microphone input
+overflow stops processing rather than silently joining discontinuous audio;
+restart isolation or enrollment after resolving the capture overload.
+The VoxLock package is pinned to 1.3.1, the verified push/flush API version.
+No new model or native dependency is needed. The installer CI on all three
+operating systems tests the actual pinned model against a fixed-delay reference
+and checks that synthetic digital silence performs zero gated inference calls.
+Synthetic CPU timing in the smoke check is informational, not a hardware
+performance guarantee; models downloaded by CI remain temporary.
+
+### Measure processing CPU
+
+Use an existing voice profile and representative local recording (including
+silence, background noise and speech). Run from the repository after installing
+the application dependencies and downloading the pinned model:
+
+```bash
+python tools/benchmark_activity.py --profile /path/to/my_voice.wav \
+    --audio /path/to/conversation.wav --repeats 3 \
+    --sleep-db -53 --wake-db -48
+```
+
+The benchmark alternates modes and reports median process CPU seconds,
+elapsed processing time, model duty cycle, manual thresholds and wake/flush counts.
+Pass the same thresholds as in Settings to reproduce the configured detector. It excludes
+model load and enrollment, audio devices and GUI; it is not a battery or
+end-to-end latency benchmark. No recordings are uploaded or saved. On actual
+hardware, compare OS CPU usage, battery drain, onset/ending intelligibility,
+quiet speech, background voices and long-duration delay separately.
 
 ## Diagnostics: switch logging on or off
 

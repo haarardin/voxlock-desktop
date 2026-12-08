@@ -1,0 +1,82 @@
+name: Publish VoxLock Desktop v0.0.4
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-release-v0.0.4.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-voxlock-v0.0.4
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TARGET: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify release source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          test "$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')" = 0.0.4
+          grep -Fx '__version__ = "0.0.4"' src/voxlock_desktop/__init__.py
+      - name: Wait for successful main CI on exact release commit
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 2100))
+          for workflow in ci.yml build-installers.yml build-macos.yml; do
+            while true; do
+              run="$(gh api "repos/$GH_REPO/actions/workflows/$workflow/runs?head_sha=$TARGET&branch=main&event=push&per_page=30" | jq -c --arg sha "$TARGET" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .event == "push")] | first // empty')"
+              if [[ -n "$run" ]]; then
+                status="$(jq -r '.status' <<< "$run")"
+                if [[ "$status" == completed ]]; then
+                  jq -e '.conclusion == "success"' <<< "$run" >/dev/null || { echo "$workflow failed"; exit 1; }
+                  id="$(jq -r '.id' <<< "$run")"
+                  case "$workflow" in
+                    build-installers.yml) echo "INSTALLERS_RUN=$id" >> "$GITHUB_ENV" ;;
+                    build-macos.yml) echo "MACOS_RUN=$id" >> "$GITHUB_ENV" ;;
+                  esac
+                  break
+                fi
+              fi
+              (( SECONDS < deadline )) || { echo "CI deadline exceeded: $workflow"; exit 1; }
+              sleep 20
+            done
+          done
+      - name: Download and verify release assets
+        run: |
+          set -euo pipefail
+          mkdir release-files
+          gh run download "$INSTALLERS_RUN" -n voxlock-desktop-debian-amd64 -D release-files
+          gh run download "$INSTALLERS_RUN" -n voxlock-desktop-windows-x64 -D release-files
+          gh run download "$MACOS_RUN" -n voxlock-desktop-macos-arm64 -D release-files
+          gh run download "$MACOS_RUN" -n voxlock-desktop-macos-x86_64 -D release-files
+          cd release-files
+          for f in voxlock-desktop_0.0.4-1_amd64.deb VoxLockDesktop-0.0.4-windows-x64-setup.exe VoxLockDesktop-0.0.4-macos-arm64.dmg VoxLockDesktop-0.0.4-macos-x86_64.dmg; do
+            test -s "$f"
+          done
+          for f in SHA256SUMS-deb.txt SHA256SUMS-windows.txt SHA256SUMS-macos-arm64.txt SHA256SUMS-macos-x86_64.txt; do
+            sha256sum --strict -c "$f"
+          done
+      - name: Publish verified release
+        run: |
+          set -euo pipefail
+          if gh release view v0.0.4 >/dev/null 2>&1; then
+            echo "Release already exists; refusing overwrite"
+            exit 1
+          fi
+          existing="$(gh api "repos/$GH_REPO/git/ref/tags/v0.0.4" 2>/dev/null | jq -r '.object.sha // empty' || true)"
+          test -z "$existing" || test "$existing" = "$TARGET"
+          gh release create v0.0.4 --draft --target "$TARGET" --title "VoxLock Desktop v0.0.4" --notes-file packaging/release-notes-v0.0.4.md
+          gh release upload v0.0.4 release-files/voxlock-desktop_0.0.4-1_amd64.deb release-files/VoxLockDesktop-0.0.4-windows-x64-setup.exe release-files/VoxLockDesktop-0.0.4-macos-arm64.dmg release-files/VoxLockDesktop-0.0.4-macos-x86_64.dmg release-files/SHA256SUMS-*.txt
+          gh release view v0.0.4 --json assets --jq '.assets | length' | grep -x 8
+          gh release edit v0.0.4 --draft=false --latest
