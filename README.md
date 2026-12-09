@@ -4,6 +4,8 @@ Native desktop UI for **local, real-time voice isolation** on Linux, Windows and
 Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock) and built with
 Python, PySide6 and ONNX Runtime.
 
+![ui](https://github.com/haarardin/voxlock-desktop/blob/main/assets/reference/voxlock-desktop-concept.png)
+
 **Status: MVP with experimental power saving.** The project owner has tested
 source-based microphone capture and target-speaker isolation on Debian 13.
 CI covers unit tests, packaged startup and real ONNX inference on Linux,
