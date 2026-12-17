@@ -120,3 +120,19 @@ def test_enrolled_worker_rejects_stale_device_before_model_load(monkeypatch):
     worker.error.connect(errors.append)
     worker.run()
     assert errors and "identity changed" in errors[0]
+
+
+def test_failed_profile_write_keeps_previous_file(monkeypatch, tmp_path):
+    path = tmp_path / "profile" / "my_voice.wav"
+    pcm = np.full(640, 0.25, dtype=np.float32)
+    cancelled = threading.Event()
+    assert engine.save_profile(path, pcm, cancelled)
+    previous = path.read_bytes()
+    def fail(temporary, audio):
+        temporary.write_bytes(b"partial")
+        raise OSError("disk full")
+    monkeypatch.setattr(engine, "write_private_wav", fail)
+    with pytest.raises(OSError, match="disk full"):
+        engine.save_profile(path, pcm * 2, cancelled)
+    assert path.read_bytes() == previous
+    assert not list(path.parent.glob(".voice-*.wav"))

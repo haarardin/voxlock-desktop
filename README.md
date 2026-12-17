@@ -45,13 +45,18 @@ virtual microphone is selected in the meeting application**.
   applications and operating systems may apply their own processing or
   switch devices.
 
-**Project status (v0.0.4):** MVP / experimental software. Source-based capture
+**Project status:** MVP / experimental software. Source-based capture
 and voice isolation have been tested by the project owner on Debian 13.
 Automated checks cover Python code, frozen application startup and synthetic
 inference with the pinned model. Windows and especially macOS still need
 physical-device and call-routing validation. Balanced power saving is experimental.
 
 ## Quick start
+
+> **Development branch notice:** microphone-specific enrollment is new after
+> v0.0.4. The published v0.0.4 installers still use a shared voice sample.
+> To try the new profile behavior, run the current source or use a successful
+> CI build for the commit that contains this change.
 
 ### 1. Install
 

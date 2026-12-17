@@ -109,7 +109,8 @@ def list_inputs() -> list[Device]:
                 identity = None
             else:
                 identity = profile_identity("Linux", name, port or "")
-            sources.append(Device(name, name, identity))
+            label = f"{name} [{port}]" if isinstance(port, str) and port else name
+            sources.append(Device(name, label, identity))
         return _distinct_profile_ids(sources)
     if is_windows():
         return _distinct_profile_ids(_windows_devices("input"))

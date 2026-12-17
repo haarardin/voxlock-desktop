@@ -352,6 +352,7 @@ def test_microphone_switch_selects_only_matching_profile(monkeypatch, tmp_path):
         assert "recorded for this microphone" in window.profile_status.text()
         window.input_combo.setCurrentIndex(1)
         assert "No voice profile for this microphone" in window.profile_status.text()
+        assert "legacy sample kept" in window.profile_status.text()
         window.start_processing()
         assert window.worker is None
         path_b = engine.profile_file(b)
@@ -370,6 +371,18 @@ def test_microphone_switch_selects_only_matching_profile(monkeypatch, tmp_path):
         assert window._selected_profile() == path_b
         window.input_combo.setCurrentIndex(1)
         assert window._selected_profile() == path_a
+        inputs[:] = [devices.Device("0", "Ambiguous mic", None)]
+        window.refresh_devices()
+        assert "ambiguous" in window.profile_status.text()
+        window.start_processing()
+        assert window.worker is None
+        window.toggle_enrollment()
+        assert window.recorder is None
+        window.auto_mode.setChecked(True)
+        window.start_processing()
+        assert window.worker is not None and window.worker.voice_sample is None
+        window.stop_processing()
+        window._worker_finished()
     finally:
         window.deleteLater()
         app.processEvents()

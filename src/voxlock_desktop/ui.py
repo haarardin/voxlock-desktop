@@ -653,6 +653,10 @@ class MainWindow(QMainWindow):
             self.profile_status.setText("✓  Voice profile · recorded for this microphone")
         else:
             self.profile_status.setText("○  No voice profile for this microphone")
+            if (data_directory() / "profiles" / "my_voice.wav").is_file():
+                self.profile_status.setText(
+                    "○  No voice profile for this microphone (legacy sample kept; record again)"
+                )
         self.profile_location.setText(str(path) if path else "No identifiable microphone selected.")
         if self.recorder is None and self.worker is None:
             self.record_button.setText("●  Re-record Voice Sample (8 seconds)" if exists
