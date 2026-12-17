@@ -56,6 +56,7 @@ def test_record_button_reports_progress_and_capture_errors(monkeypatch):
     window = MainWindow(enable_tray=False)
     window.input_combo.clear()
     window.input_combo.addItem("Mock microphone", "mock")
+    window._input_profiles["mock"] = "a" * 64
     monkeypatch.setattr(EnrollmentWorker, "start", lambda worker: None)
     warnings = []
     monkeypatch.setattr(ui.QMessageBox, "warning",
@@ -233,7 +234,7 @@ def test_manual_activity_range_persists_and_reaches_worker(monkeypatch, tmp_path
 
     app = QApplication.instance() or QApplication([])
     settings = QSettings("VoxLock", "VoxLockDesktop")
-    keys = ("power_mode", "activity_sleep_db", "activity_wake_db", "input", "output")
+    keys = ("power_mode", "activity_sleep_db", "activity_wake_db", "input_profile_id", "output")
     old = {key: (settings.contains(key), settings.value(key)) for key in keys}
     windows = []
     try:
@@ -255,10 +256,11 @@ def test_manual_activity_range_persists_and_reaches_worker(monkeypatch, tmp_path
         assert second.wake_threshold.minimum() == -45
         second.input_combo.clear()
         second.input_combo.addItem("Mock microphone", "mock")
+        second._input_profiles["mock"] = "b" * 64
         second.auto_mode.setChecked(False)
         sample = tmp_path / "profile.wav"
         sample.touch()
-        monkeypatch.setattr(ui, "profile_file", lambda: sample)
+        monkeypatch.setattr(ui, "profile_file", lambda _identity: sample)
         monkeypatch.setattr(ui, "is_linux", lambda: True)
         monkeypatch.setattr(IsolationWorker, "start", lambda worker: None)
         second.start_processing()
@@ -313,6 +315,63 @@ def test_malformed_persisted_activity_threshold_falls_back_to_defaults():
     finally:
         if window is not None:
             window.deleteLater()
+        app.processEvents()
+        for key, (present, value) in old.items():
+            if present:
+                settings.setValue(key, value)
+            else:
+                settings.remove(key)
+        settings.sync()
+
+
+def test_microphone_switch_selects_only_matching_profile(monkeypatch, tmp_path):
+    from PySide6.QtCore import QSettings
+    from voxlock_desktop import ui, devices, engine
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings("VoxLock", "VoxLockDesktop")
+    keys = ("input_profile_id", "output")
+    old = {key: (settings.contains(key), settings.value(key)) for key in keys}
+    a = devices.profile_identity("test", "a")
+    b = devices.profile_identity("test", "b")
+    inputs = [devices.Device("0", "Mic A", a), devices.Device("1", "Mic B", b)]
+    monkeypatch.setattr(ui, "list_inputs", lambda: inputs)
+    monkeypatch.setattr(ui, "list_outputs", lambda: [])
+    monkeypatch.setattr(ui, "is_linux", lambda: True)
+    monkeypatch.setattr(ui, "is_macos", lambda: False)
+    monkeypatch.setattr(engine, "data_directory", lambda: tmp_path)
+    monkeypatch.setattr(ui, "data_directory", lambda: tmp_path)
+    monkeypatch.setattr(engine.IsolationWorker, "start", lambda worker: None)
+    path_a = engine.profile_file(a)
+    path_a.parent.mkdir(parents=True)
+    path_a.touch()
+    legacy = tmp_path / "profiles" / "my_voice.wav"
+    legacy.touch()
+    window = MainWindow(enable_tray=False)
+    try:
+        window.input_combo.setCurrentIndex(0)
+        assert "recorded for this microphone" in window.profile_status.text()
+        window.input_combo.setCurrentIndex(1)
+        assert "No voice profile for this microphone" in window.profile_status.text()
+        window.start_processing()
+        assert window.worker is None
+        path_b = engine.profile_file(b)
+        path_b.parent.mkdir(parents=True)
+        path_b.touch()
+        window.refresh_profile()
+        window.start_processing()
+        assert window.worker.voice_sample == str(path_b)
+        assert window.worker.profile_id == b
+        window.stop_processing()
+        window._worker_finished()
+        inputs[:] = [devices.Device("0", "Mic B", b), devices.Device("1", "Mic A", a)]
+        window.refresh_devices()
+        assert window.input_combo.currentData() == "0"
+        assert window._selected_profile_id() == b
+        assert window._selected_profile() == path_b
+        window.input_combo.setCurrentIndex(1)
+        assert window._selected_profile() == path_a
+    finally:
+        window.deleteLater()
         app.processEvents()
         for key, (present, value) in old.items():
             if present:

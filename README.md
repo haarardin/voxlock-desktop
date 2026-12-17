@@ -29,7 +29,7 @@ conditions the extraction on a selected voice, aiming to retain that speaker
 while attenuating competing voices and other unwanted sound.
 
 For example, if you work in a shared office or take a call at home while
-someone else is talking, you can enroll your voice once and use the processed
+someone else is talking, you can enroll your voice once per microphone and use the processed
 microphone in your meeting application. The other participants receive the
 processed stream, not the physical microphone directly, **provided the
 virtual microphone is selected in the meeting application**.
@@ -111,8 +111,17 @@ and commit.
    capture fails, correct the microphone selection and record again.
 
 This records a local reference WAV, not a training dataset or a new model.
-A new recording replaces the previous reference. You normally do not need to
-repeat enrollment before every call.
+A recording replaces only the reference for the selected microphone.
+Different microphones and capture modes can change frequency response, gain
+and dynamics; using a mismatched reference may distort your voice. Record
+once per microphone/input path and re-record if the capture characteristics
+change significantly. The matching profile is selected automatically when
+you select the microphone; isolation requires that profile in enrolled mode.
+You do not need to enroll again just to start another call with the same input.
+
+The former single shared `profiles/my_voice.wav` is preserved on upgrade but
+is never assigned to a microphone automatically. Record each microphone
+again once. Automatic first-speaker mode remains an explicit alternative.
 
 ### 3. Start isolation and select the virtual microphone
 
@@ -182,8 +191,30 @@ upstream VoxLock library. It does not implement its own neural network.
 The enrollment worker captures eight seconds of mono PCM, checks the sample
 duration (at least three seconds) and rejects recordings below -48 dBFS
 overall RMS. The saved reference is a WAV file, not just an embedding.
-When isolation starts, VoxLock loads the sample and establishes the target
-speaker representation via its enrollment model.
+When isolation starts, VoxLock loads the selected microphone's sample and
+establishes the target speaker representation via its enrollment model.
+
+#### Microphone-specific profiles
+
+Linux binds a profile to the PulseAudio source name and active port
+(e.g. internal versus headset microphone). Windows and macOS use the
+PortAudio host API, device name, default sample rate and input channel
+count, not the volatile device index. Profiles use a hashed identity in
+the directory name. This distinguishes common input paths but is not a hardware
+serial number: identical devices may be indistinguishable, and changed
+driver names, ports, API or rates may require re-enrollment. If multiple
+enumerated devices have the same identity, enrolled mode refuses to use
+them until a unique input is selected. Linux requires JSON-capable pactl
+for enrolled mode; older versions can still enumerate for automatic mode.
+
+The app checks the selected identity when opening capture and before saving
+enrollment; it checks again after isolation startup. If devices are moved
+or changed, refresh the device list and select the intended microphone.
+Stop isolation before switching microphones, including OS-level routing or
+Bluetooth profile changes: the app does not continuously monitor hot swaps.
+There is no automatic EQ, microphone calibration or cross-device voice
+adaptation. Matching profiles mitigate capture mismatch, but cannot undo
+physical microphone distortion or guarantee separation quality.
 
 **Automatic mode is not private from the first second:** it may pass
 unfiltered speech through while selecting a speaker, and a nearby person
@@ -368,7 +399,10 @@ personal data, particularly the unfiltered recording.
 
 Linux honors XDG_DATA_HOME and XDG_STATE_HOME. Within the user data directory:
 
-- `profiles/my_voice.wav`: reference recording, replaced on re-enrollment.
+- `profiles/<microphone-id>/my_voice.wav`: one reference per microphone/input path,
+  replaced only when re-enrolling that input.
+- `profiles/my_voice.wav`: legacy shared reference, if present; preserved but
+  no longer used automatically.
 - `previews/before.wav` and `previews/after.wav`: the most recent saved
   comparison, overwritten on the next completed comparison.
 
@@ -399,7 +433,7 @@ autostart service.
 | No microphone / enrollment fails | Select a physical mic, confirm OS permission and input level, then Refresh Devices. On Linux check the active audio session; on Windows VM check passthrough. |
 | No virtual microphone | On Linux start isolation first; on Windows install VB-CABLE; on macOS install BlackHole 2ch. Select the correct endpoint in the calling app. |
 | Model download fails | Follow the displayed manual path and [model guide](models/voxlock-v2-int8/README.md), or check network connectivity. |
-| Other voices remain audible | Verify the calling app uses the virtual source; disable automatic selection, re-record a clean voice sample and compare Maximum Quality. |
+| Other voices remain audible or your voice sounds distorted | Verify the calling app uses the virtual source; select the right physical microphone, record a clean sample for that input, disable automatic selection and compare Maximum Quality. |
 | Quiet words are clipped | Switch to Maximum Quality or lower the Balanced thresholds, then restart isolation and retest. |
 | Dropouts or delay | Check the process CPU and buffered audio readings, close competing workloads, and test the audio devices independently. |
 | Windows WDM-KS blocking error | Choose the WASAPI or MME variant of the device, not WDM-KS. |

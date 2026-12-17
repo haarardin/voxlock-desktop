@@ -5,7 +5,10 @@ select its CABLE Input playback endpoint as the app output.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
+import hashlib
+import json
 import logging
 import os
 import platform
@@ -30,6 +33,34 @@ SOURCE_NAME = "voxlock_desktop_mic"
 class Device:
     key: str
     label: str
+    profile_id: str | None = None
+
+
+def profile_identity(*parts) -> str:
+    """Versioned, filename-safe identity for an audio input path (not a serial number)."""
+    encoded = json.dumps([1, *parts], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _distinct_profile_ids(inputs: list[Device]) -> list[Device]:
+    # PortAudio does not expose a persistent hardware ID. Never silently share
+    # a profile between simultaneously visible indistinguishable endpoints.
+    counts = Counter(item.profile_id for item in inputs if item.profile_id)
+    return [replace(item, profile_id=None) if counts[item.profile_id] > 1 else item
+            for item in inputs]
+
+
+def require_input_profile(microphone: str, expected: str) -> None:
+    current = next((item for item in list_inputs() if item.key == microphone), None)
+    if current is None or current.profile_id != expected:
+        raise RuntimeError("Microphone identity changed or is ambiguous. Refresh Devices, "
+                           "select the microphone, and record its voice sample if needed.")
+
+
+def _portaudio_profile(platform_name, item, api):
+    return profile_identity(platform_name, api, item["name"],
+                            int(round(item["default_samplerate"])),
+                            int(item["max_input_channels"]))
 
 
 def is_linux() -> bool:
@@ -56,21 +87,34 @@ def list_inputs() -> list[Device]:
         if not shutil.which("pactl"):
             raise RuntimeError("pactl is missing. Install pulseaudio-utils.")
         sources = []
-        for line in _pactl("list", "short", "sources").splitlines():
-            parts = line.split("\t")
-            if len(parts) < 2:
+        try:
+            # Distinguish internal and headset mics exposed through one source.
+            items = json.loads(_pactl("--format=json", "list", "sources"))
+        except (subprocess.CalledProcessError, ValueError):
+            # Older pactl lacks JSON output. Keep automatic mode usable, but
+            # do not bind recorded profiles to an unknown input port.
+            for line in _pactl("list", "short", "sources").splitlines():
                 parts = line.split()
-            if len(parts) < 2:
-                continue
-            name = parts[1]
+                if len(parts) >= 2 and not parts[1].endswith(".monitor") and parts[1] != SOURCE_NAME:
+                    sources.append(Device(parts[1], parts[1]))
+            return sources
+        for item in items:
+            name = item["name"]
             if name.endswith(".monitor") or name == SOURCE_NAME:
                 continue
-            sources.append(Device(name, name))
-        return sources
+            port = item.get("active_port")
+            if isinstance(port, dict):
+                port = port.get("name")
+            if port is not None and not isinstance(port, str):
+                identity = None
+            else:
+                identity = profile_identity("Linux", name, port or "")
+            sources.append(Device(name, name, identity))
+        return _distinct_profile_ids(sources)
     if is_windows():
-        return _windows_devices("input")
+        return _distinct_profile_ids(_windows_devices("input"))
     if is_macos():
-        return _macos_devices("input")
+        return _distinct_profile_ids(_macos_devices("input"))
     raise RuntimeError("Supported operating systems: Linux, Windows and macOS.")
 
 
@@ -129,7 +173,8 @@ def _windows_devices(direction: str) -> list[Device]:
         api = hostapis[item["hostapi"]]["name"]
         if not _windows_blocking_host_api_supported(api):
             continue
-        result.append((_windows_api_priority(api), Device(str(index), f"{item['name']}  [{api}]")))
+        identity = _portaudio_profile("Windows", item, api) if direction == "input" else None
+        result.append((_windows_api_priority(api), Device(str(index), f"{item['name']}  [{api}]", identity)))
     result.sort(key=lambda pair: pair[0])
     return [device for _priority, device in result]
 
@@ -153,7 +198,8 @@ def _macos_devices(direction: str) -> list[Device]:
             continue
         if direction == "input" and "blackhole" in item["name"].casefold():
             continue
-        result.append(Device(str(index), f"{item['name']}  [Core Audio]"))
+        identity = _portaudio_profile("Darwin", item, "Core Audio") if direction == "input" else None
+        result.append(Device(str(index), f"{item['name']}  [Core Audio]", identity))
     return result
 
 
