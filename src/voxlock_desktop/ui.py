@@ -117,6 +117,11 @@ class MainWindow(QMainWindow):
         self.worker: IsolationWorker | None = None
         self.recorder: EnrollmentWorker | None = None
         self.preview_paths: tuple[str, str] | None = None
+        self._input_profiles: dict[str, str | None] = {}
+        # None means first selection; "" means an explicit choice is required.
+        self._preferred_input_profile_id = (
+            self.settings.value("input_profile_id", "") if self.settings.contains("input_profile_id") else None
+        )
         self._quit_requested = False
         self._microphone_permission_pending = False
         self.microphone_permission_result.connect(
@@ -130,6 +135,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(950, 690)
         self.setStyleSheet(QSS)
         self._build()
+        self.input_combo.currentIndexChanged.connect(self._input_changed)
         if is_macos():
             self._configure_native_menu()
         self._configure_tray()
@@ -347,7 +353,8 @@ class MainWindow(QMainWindow):
         pv.addWidget(label(
             "1. Select your microphone on the Microphone tab.\n"
             "2. Speak a few sentences in a quiet room for 8 seconds.\n"
-            "3. Return to the main tab and click Start Isolation.",
+            "3. Return to the main tab and click Start Isolation.\n"
+            "Repeat once for every microphone or input mode you use.",
             "muted"
         ))
         btn = button("Go to Voice Recording", "primary")
@@ -355,11 +362,11 @@ class MainWindow(QMainWindow):
         pv.addWidget(btn)
         layout.addWidget(p)
         location, lv = card("Voice Sample Location")
-        self.profile_location = label(str(profile_file()), "muted")
+        self.profile_location = label("Select a microphone to see its profile path.", "muted")
         self.profile_location.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lv.addWidget(self.profile_location)
         open_btn = button("Open Profile Folder")
-        open_btn.clicked.connect(lambda: self.open_directory(profile_file().parent))
+        open_btn.clicked.connect(lambda: self.open_directory(data_directory() / "profiles"))
         lv.addWidget(open_btn)
         layout.addWidget(location)
         layout.addStretch()
@@ -582,21 +589,32 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def refresh_devices(self):
+        if self.recorder is not None or self.worker is not None:
+            return
+        desired_input = self._preferred_input_profile_id
+        self.input_combo.blockSignals(True)
         self.input_combo.clear()
         self.output_combo.clear()
+        self._input_profiles.clear()
         try:
             inputs, outputs = list_inputs(), list_outputs()
             for item in inputs:
+                self._input_profiles[item.key] = item.profile_id
                 self.input_combo.addItem(item.label, item.key)
+            if desired_input is not None:
+                # Never silently select another microphone if the previous one
+                # disappeared, changed capture mode, or became ambiguous.
+                index = next((i for i, item in enumerate(inputs)
+                              if desired_input and item.profile_id == desired_input), -1)
+                self.input_combo.setCurrentIndex(index)
+            elif self.input_combo.currentData() is not None:
+                self._preferred_input_profile_id = self._selected_profile_id() or ""
             for item in outputs:
                 self.output_combo.addItem(item.label, item.key)
-            desired_input = self.settings.value("input", "")
             desired_output = self.settings.value("output", "")
-            for combo, saved in ((self.input_combo, desired_input),
-                                 (self.output_combo, desired_output)):
-                pos = combo.findData(saved)
-                if pos >= 0:
-                    combo.setCurrentIndex(pos)
+            pos = self.output_combo.findData(desired_output)
+            if pos >= 0:
+                self.output_combo.setCurrentIndex(pos)
             if not is_linux() and self.output_combo.count():
                 if self.output_combo.findData(desired_output) < 0:
                     for i in range(self.output_combo.count()):
@@ -611,6 +629,11 @@ class MainWindow(QMainWindow):
                     "connect a physical microphone or enable VM microphone passthrough "
                     "(WASAPI/MME), then click Refresh Devices."
                 )
+            elif inputs and self.input_combo.currentIndex() < 0:
+                self.message.setText(
+                    "Previous microphone is unavailable or ambiguous. "
+                    "Select an input microphone before starting."
+                )
             else:
                 self.message.setText(
                     f"Microphones found: {len(inputs)}. "
@@ -619,13 +642,50 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             logger.exception("Unable to enumerate audio devices")
             self.message.setText(f"Could not enumerate audio devices: {exc}")
+        finally:
+            self.input_combo.blockSignals(False)
+            self._input_changed(remember=False)
+
+    def _selected_profile_id(self):
+        return self._input_profiles.get(self.input_combo.currentData())
+
+    def _selected_profile(self):
+        identity = self._selected_profile_id()
+        return profile_file(identity) if identity else None
+
+    def _input_changed(self, *_, remember=True):
+        if remember:
+            self._preferred_input_profile_id = self._selected_profile_id() or ""
+        self._clear_preview()
+        self.refresh_profile()
+        self.record_feedback.setText("Record a sample for the selected microphone.")
+
+    def _clear_preview(self):
+        # The files are retained until the next comparison, but do not present
+        # a previous microphone/session's recording as the current result.
+        self.preview_paths = None
+        self.before_button.setEnabled(False)
+        self.after_button.setEnabled(False)
 
     def refresh_profile(self):
-        path = profile_file()
-        if path.exists():
-            self.profile_status.setText("✓  Voice profile · sample recorded")
+        path = self._selected_profile()
+        exists = path is not None and path.is_file()
+        if self.input_combo.currentData() is None:
+            self.profile_status.setText("○  Select a microphone")
+        elif path is None:
+            self.profile_status.setText("○  Microphone identity unavailable or ambiguous")
+        elif exists:
+            self.profile_status.setText("✓  Voice profile · recorded for this microphone")
         else:
-            self.profile_status.setText("○  No voice profile recorded")
+            self.profile_status.setText("○  No voice profile for this microphone")
+            if (data_directory() / "profiles" / "my_voice.wav").is_file():
+                self.profile_status.setText(
+                    "○  No voice profile for this microphone (legacy sample kept; record again)"
+                )
+        self.profile_location.setText(str(path) if path else "No identifiable microphone selected.")
+        if self.recorder is None and self.worker is None:
+            self.record_button.setText("●  Re-record Voice Sample (8 seconds)" if exists
+                                       else "●  Record Voice Sample (8 seconds)")
         self._refresh_profile_hint()
 
     def _refresh_profile_hint(self):
@@ -637,7 +697,8 @@ class MainWindow(QMainWindow):
         else:
             self.profile_hint.setText(
                 "Recommended for suppressing other speakers. "
-                "VoxLock matches your speech to your voice sample."
+                "VoxLock uses the sample recorded for the selected microphone. "
+                "Record again after changing the capture mode if quality suffers."
             )
 
     def _microphone_permission_granted(self):
@@ -670,11 +731,12 @@ class MainWindow(QMainWindow):
                 self.notify("Microphone access denied. Enable VoxLock Desktop in System Settings > Privacy & Security > Microphone.", error=True)
 
     def toggle_enrollment(self):
-        if self.recorder and self.recorder.isRunning():
-            self.recorder.cancel()
-            self.record_button.setEnabled(False)
+        if self.recorder is not None:
+            if self.recorder.isRunning():
+                self.recorder.cancel()
+                self.record_button.setEnabled(False)
             return
-        if self.worker and self.worker.isRunning():
+        if self.worker is not None:
             self.notify("Stop isolation before recording a new voice sample.")
             return
         if not self._microphone_permission_granted():
@@ -683,7 +745,16 @@ class MainWindow(QMainWindow):
         if microphone is None:
             self.notify("Select an input microphone.")
             return
-        self.recorder = EnrollmentWorker(microphone, parent=self)
+        identity = self._selected_profile_id()
+        if identity is None:
+            self.notify("Microphone identity is unavailable or ambiguous. Refresh Devices or "
+                        "select a uniquely identifiable input before recording.", error=True)
+            return
+        self.settings.setValue("input_profile_id", identity)
+        self._clear_preview()
+        self.recorder = EnrollmentWorker(microphone, parent=self, profile_id=identity)
+        self.input_combo.setEnabled(False)
+        self.refresh_button.setEnabled(False)
         self.recorder.progress.connect(self.record_progress.setValue)
         self.recorder.progress.connect(self._enrollment_progress)
         self.recorder.success.connect(self._enrollment_ready)
@@ -715,11 +786,13 @@ class MainWindow(QMainWindow):
 
     def _enrollment_done(self):
         self.record_button.setEnabled(True)
-        self.record_button.setText("●  Re-record Voice Sample (8 seconds)")
+        self.input_combo.setEnabled(True)
+        self.refresh_button.setEnabled(True)
         self.record_progress.hide()
-        if self.recorder and self.recorder.cancelled.is_set():
+        if self.recorder and self.recorder.cancelled.is_set() and not self.recorder.saved:
             self.record_feedback.setText("Recording cancelled.")
         self.recorder = None
+        self.refresh_profile()
         if self._quit_requested:
             self._finish_quit_if_idle()
 
@@ -730,9 +803,9 @@ class MainWindow(QMainWindow):
             self.start_processing()
 
     def start_processing(self):
-        if self.worker and self.worker.isRunning():
+        if self.worker is not None:
             return
-        if self.recorder and self.recorder.isRunning():
+        if self.recorder is not None:
             self.notify("Finish recording your voice profile first.")
             return
         if not self._microphone_permission_granted():
@@ -756,17 +829,27 @@ class MainWindow(QMainWindow):
             if output == microphone:
                 self.notify("Input and output audio devices must be different.")
                 return
-        sample = None if self.auto_mode.isChecked() else str(profile_file())
-        if sample and not Path(sample).exists():
-            self.notify("Record a voice sample first or enable automatic speaker selection.")
+        identity = self._selected_profile_id()
+        path = self._selected_profile()
+        automatic = self.auto_mode.isChecked()
+        if not automatic and path is None:
+            self.notify("Microphone identity is unavailable or ambiguous. Refresh Devices or "
+                        "select a uniquely identifiable input.", error=True)
             return
-        self.settings.setValue("input", microphone)
+        if not automatic and not path.is_file():
+            self.notify("Record a voice sample for this microphone first. "
+                        "Existing samples for other microphones are not used automatically.")
+            return
+        sample = None if automatic else str(path)
+        self.settings.setValue("input_profile_id", identity or "")
         self.settings.setValue("output", output or "")
+        self._clear_preview()
         self._last_processing_error = None
         self._startup_in_progress = True
         self.worker = IsolationWorker(
             microphone, output, sample, parent=self, power_mode=self.power_mode.currentData(),
-            sleep_db=self.sleep_threshold.value(), wake_db=self.wake_threshold.value()
+            sleep_db=self.sleep_threshold.value(), wake_db=self.wake_threshold.value(),
+            profile_id=None if automatic else identity
         )
         self.worker.ready.connect(self._processing_ready)
         self.worker.model_status.connect(self._model_loading_status)

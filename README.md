@@ -1,178 +1,561 @@
 # VoxLock Desktop
 
-Native desktop UI for **local, real-time voice isolation** on Linux, Windows and macOS (macOS is experimental).
-Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock) and built with
-Python, PySide6 and ONNX Runtime.
+**Keep your voice in the call, even when other people are speaking nearby.**
 
-![ui](https://github.com/haarardin/voxlock-desktop/blob/main/assets/reference/voxlock-desktop-concept.png)
+VoxLock Desktop is a local, real-time **target-speaker isolation** application
+for Linux, Windows and macOS. It listens to a selected microphone, uses a
+reference recording of your voice to extract the target speaker from the
+incoming mixture, and sends the resulting audio to a virtual microphone that
+ordinary calling applications can use.
 
-**Status: MVP with experimental power saving.** The project owner has tested
-source-based microphone capture and target-speaker isolation on Debian 13.
-CI covers unit tests, packaged startup and real ONNX inference on Linux,
-Windows and both macOS architectures. Physical audio quality, driver routing
-and battery savings are not established by CI.
+It is a Python/PySide6 desktop application built around the
+[VoxLock](https://github.com/arbazsiddiqui/voxlock) neural speech extraction
+engine, running INT8 ONNX inference locally on the CPU. No cloud speech API,
+account, GPU or model training by the user is required.
 
-## What's new in v0.0.4
+[Download installers](https://github.com/haarardin/voxlock-desktop/releases) ·
+[Quick start](#quick-start) · [How it works](#how-it-works) ·
+[Privacy and limitations](#privacy-and-limitations)
 
-- Opt-in **Balanced** mode skips expensive inference during quiet periods.
-- Manually tune sleep and wake thresholds in Settings > Power & Performance.
-  Defaults: **-53 / -48 dBFS**, respectively; 1 dB steps, no automatic calibration.
-- View actual detector peak, running thresholds, model duty and process CPU.
-- Sample-aligned five-second comparison recordings in both enrolled modes.
-- More robust model PCM validation, cancellation and Windows capture handling.
+![VoxLock Desktop UI design concept (not an actual application screenshot)](assets/reference/voxlock-desktop-concept.png)
 
-**Maximum Quality remains the default.** See [power saving and tuning](#experimental-power-saving)
-and the [v0.0.4 release notes](packaging/release-notes-v0.0.4.md).
+*Original UI design reference; the running PySide6 interface may differ.*
 
-## On-demand app-local model
+## What it does (and what it does not)
 
-Installers do not bundle model weights. CI downloads them temporarily to
-test real inference; weights are not committed to Git or included in artifacts.
-When you first click **Start processing**, VoxLock Desktop looks for the pinned
-INT8 ONNX files in its app-local model folder. If they are absent or damaged,
-it downloads them directly from Hugging Face into that folder (not the global
-Hugging Face cache). The download runs in a separate process with a **150-second
-hard deadline** and can be cancelled by stopping or exiting the app.
+Ordinary noise suppression tries to distinguish speech from environmental
+noise. That can leave a nearby colleague's speech intact. VoxLock instead
+conditions the extraction on a selected voice, aiming to retain that speaker
+while attenuating competing voices and other unwanted sound.
 
-On network error or timeout, a dialog shows the failure and the **exact manual
-destination path**, and the UI remains usable. You can manually download
-`enroll.onnx`, `chunk_int8.onnx` and `config.yaml` into that folder,
-then press **Start processing** again. A SHA-256 manifest is created for
-automatic downloads; it is optional for manually copied files. If you replace
-model files, also remove a stale `manifest.json`.
+For example, if you work in a shared office or take a call at home while
+someone else is talking, you can enroll your voice once per microphone and use the processed
+microphone in your meeting application. The other participants receive the
+processed stream, not the physical microphone directly, **provided the
+virtual microphone is selected in the meeting application**.
 
-See [exact model download URLs and troubleshooting](models/voxlock-v2-int8/README.md).
+- Designed to suppress competing speakers, including overlapping speech; it
+  does not guarantee complete removal of every other voice or background sound.
+- Works on microphone audio going **out** to your call. It does not process
+  incoming call audio, system playback or individual remote participants.
+- Not a speaker authentication system, transcription tool, audio encryption
+  product, or dedicated acoustic echo cancellation (AEC) implementation.
+- No changes to Zoom, Discord, Teams, Telegram or browser calling software
+  are needed beyond selecting the appropriate recording device. Individual
+  applications and operating systems may apply their own processing or
+  switch devices.
 
-Model folders:
+**Project status:** MVP / experimental software. Source-based capture
+and voice isolation have been tested by the project owner on Debian 13.
+Automated checks cover Python code, frozen application startup and synthetic
+inference with the pinned model. Windows and especially macOS still need
+physical-device and call-routing validation. Balanced power saving is experimental.
 
-- Windows installed EXE: `%LOCALAPPDATA%\\Programs\\VoxLock Desktop\\models\\voxlock-v2-int8\\`
-- Debian installed DEB: `~/.local/share/voxlock-desktop/models/voxlock-v2-int8/`
-- Source checkout: `<repo>/models/voxlock-v2-int8/`
+## Quick start
 
-**Linux note:** APT installs executables under root-owned `/opt/`; downloaded
-weights therefore use the writable per-user application data folder. Set
-`VOXLOCK_MODEL_DIR` to an absolute writable path to override this behavior.
+> **Development branch notice:** microphone-specific enrollment is new after
+> v0.0.4. The published v0.0.4 installers still use a shared voice sample.
+> To try the new profile behavior, run the current source or use a successful
+> CI build for the commit that contains this change.
 
-## GitHub Release v0.0.4
+### 1. Install
 
-Download the appropriate installer and SHA-256 checksum from
-[GitHub Releases](https://github.com/haarardin/voxlock-desktop/releases/tag/v0.0.4).
-The release workflow publishes only after all three build/test workflows
-succeed on the exact release commit and installer checksums are verified.
+Download the installer and matching SHA-256 checksum from
+[GitHub Releases](https://github.com/haarardin/voxlock-desktop/releases).
+For v0.0.4, the expected filenames and setup are:
 
-- Debian amd64: `voxlock-desktop_0.0.4-1_amd64.deb`
-- Windows x64: `VoxLockDesktop-0.0.4-windows-x64-setup.exe`
-- macOS Apple Silicon: `VoxLockDesktop-0.0.4-macos-arm64.dmg`
-- macOS Intel: `VoxLockDesktop-0.0.4-macos-x86_64.dmg`
+| Platform | Installer | Additional audio requirement |
+| --- | --- | --- |
+| Debian 13, amd64 | `voxlock-desktop_0.0.4-1_amd64.deb` | Working PipeWire with pipewire-pulse, or PulseAudio |
+| Windows 10/11, x64 | `VoxLockDesktop-0.0.4-windows-x64-setup.exe` | [VB-CABLE](https://vb-audio.com/Cable/) or compatible recognized virtual cable |
+| macOS 14+ target, Apple Silicon | `VoxLockDesktop-0.0.4-macos-arm64.dmg` | [BlackHole 2ch](https://existential.audio/blackhole/) |
+| macOS 14+ target, Intel | `VoxLockDesktop-0.0.4-macos-x86_64.dmg` | BlackHole 2ch |
 
-Installers are self-contained; model weights download on first use.
-Windows requires VB-CABLE separately; macOS requires BlackHole 2ch.
-Windows installers are unsigned; macOS is ad-hoc signed, not notarized.
-Previous releases remain unchanged.
+The macOS minimum-version target and hardware compatibility are not fully
+validated. Choose the native architecture.
 
-## macOS (Apple Silicon and Intel, experimental)
-
-CI builds separate native DMGs for Apple Silicon (arm64) and Intel (x86_64).
-The target is macOS 14 or newer; actual minimum-version and hardware validation
-are pending. No Rosetta, Python installation or Homebrew is required to run the
-packaged app. Intel uses ONNX Runtime 1.23.0 because recent releases do not
-provide Intel macOS wheels; real model-load and synthetic inference tests gate
-the build. Intel also pins the complete PyObjC AVFoundation dependency
-family to 11.1: PyObjC 13.1 fails importing CoreMedia on the Intel runner
-due to its unresolved Swift CoreMedia library. Apple Silicon keeps the
-previously passing dependency range. The Intel workaround must pass the
-native import and frozen-app smoke tests before the installer is accepted.
-Install a virtual audio driver separately:
-
-1. Download the matching DMG from [v0.0.4 Releases](https://github.com/haarardin/voxlock-desktop/releases/tag/v0.0.4), or the matching [macOS CI artifact](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-macos.yml) for development testing.
-2. Open it and drag VoxLockDesktop.app into Applications.
-3. Install [BlackHole 2ch](https://existential.audio/blackhole/) (or
-   `brew install --cask blackhole-2ch` if you already use Homebrew).
-4. Launch VoxLock and allow microphone access when requested via Apple's
-   native AVFoundation authorization API. If denied, open
-   System Settings > Privacy & Security > Microphone and enable VoxLock Desktop.
-5. Select the built-in or USB microphone as input and **BlackHole 2ch** as output.
-   In Discord/Zoom/Teams/etc., select **BlackHole 2ch** as the microphone.
-   Leave normal headphones/speakers selected for system and call playback.
-6. Record a voice profile, start isolation, and verify a local recording and a call.
-
-DMGs contain ad-hoc signed apps, **not Developer ID signed or notarized**. Gatekeeper
-may block first launch; for a verified trusted build use System Settings >
-Privacy & Security > Open Anyway if available. Do not disable Gatekeeper
-globally. Driver installation may require administrator privileges. The
-application does not bundle or install BlackHole.
-
-Models, profiles and comparison recordings: `~/Library/Application Support/VoxLockDesktop/`.
-Logs: `~/Library/Logs/VoxLockDesktop/voxlock-desktop.log`. Model files are
-never written into the signed .app. Downloads use the existing bounded
-downloader; the model folder can be opened in Settings. Source runs may
-require granting microphone permission to the terminal or Python host.
-
-Build on a native Mac with Python 3.12:
-```bash
-python -m pip install . 'pyinstaller>=6.15,<7' pillow
-python packaging/generate_icon.py --out build/icons/voxlock.icns
-python packaging/build_bundle.py --target macos
-bash packaging/macos/build_dmg.sh
-```
-Physical microphone capture, permission prompts, BlackHole routing, and
-end-to-end isolation require manual MacBook testing; CI cannot establish them.
-
-## Prebuilt installers (GitHub Actions)
-
-The CI workflow **Build Linux DEB and Windows installer** builds two x64
-installers from the current branch and uploads them as workflow artifacts.
-See [Actions / Build Linux DEB and Windows installer](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-installers.yml).
-For development testing, select a successful run for the branch and commit
-you want to test and download its artifacts. Release v0.0.4 uses the following filenames:
-
-- `voxlock-desktop-debian-amd64`: contains `voxlock-desktop_0.0.4-1_amd64.deb`
-- `voxlock-desktop-windows-x64`: contains `VoxLockDesktop-0.0.4-windows-x64-setup.exe`
-
-GitHub may require a signed-in account to download workflow artifacts.
-Artifacts are available for 30 days; the `.exe` and `.deb` are inside
-the respective downloaded ZIP archives.
-
-### Install the DEB on Debian 13 KDE
+**Linux:** install the downloaded package and launch from the desktop menu or
+terminal:
 
 ```bash
 sudo apt install ./voxlock-desktop_0.0.4-1_amd64.deb
 voxlock-desktop
-# Or launch VoxLock Desktop from KDE's application menu.
 ```
 
-All Python dependencies and the app executable are bundled; you do not
-need a separate venv. The package installs `pulseaudio-utils` through APT.
-PipeWire / PulseAudio must already provide a working audio session.
-To uninstall the package without deleting voice profiles:
+The DEB installs the PulseAudio command-line tools and Qt system dependencies.
+Run the app as your normal desktop user, not root.
+
+**Windows:** run the setup EXE (per-user installation), then install VB-CABLE
+separately. The EXE is unsigned; verify its origin and checksum before running
+it. SmartScreen may show a reputation warning.
+
+**macOS:** open the DMG, drag the app into Applications and separately install
+BlackHole 2ch. Allow microphone access when requested; click Record or Start
+again after permission is granted. If denied, check System Settings > Privacy
+& Security > Microphone. The app is ad-hoc signed, not Developer ID signed or
+notarized. For a verified, trusted build use the system's Open Anyway option if
+Gatekeeper blocks launch; do not disable Gatekeeper globally.
+
+Packaged applications include Python dependencies but **not model weights
+or third-party virtual audio drivers**. No separate Python installation is
+required for the installers.
+
+Development builds are also available from successful runs of the
+[Linux/Windows installer workflow](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-installers.yml)
+and [macOS DMG workflow](https://github.com/haarardin/voxlock-desktop/actions/workflows/build-macos.yml).
+Artifacts are ZIP downloads with 30-day retention; select the intended branch
+and commit.
+
+### 2. Record your voice
+
+1. Open VoxLock Desktop and select your actual **Input Microphone**.
+2. Leave **Automatically select the first speaker** unchecked.
+3. Click **Record Voice Sample (8 seconds)**. Speak naturally, alone, in a
+   reasonably quiet room at your usual microphone distance.
+4. Wait for the voice profile to be saved. If the sample is too quiet or
+   capture fails, correct the microphone selection and record again.
+
+This records a local reference WAV, not a training dataset or a new model.
+A recording replaces only the reference for the selected microphone.
+Different microphones and capture modes can change frequency response, gain
+and dynamics; using a mismatched reference may distort your voice. Record
+once per microphone/input path and re-record if the capture characteristics
+change significantly. The matching profile is selected automatically when
+you select the microphone; isolation requires that profile in enrolled mode.
+You do not need to enroll again just to start another call with the same input.
+
+The former single shared `profiles/my_voice.wav` is preserved on upgrade but
+is never assigned to a microphone automatically. Record each microphone
+again once. Automatic first-speaker mode remains an explicit alternative.
+
+### 3. Start isolation and select the virtual microphone
+
+Select the following devices. Windows and macOS require the external driver
+to be installed first; click **Refresh Devices** after installing it.
+
+| Platform | VoxLock input | VoxLock output | Microphone in your calling app |
+| --- | --- | --- | --- |
+| Linux | Physical microphone | VoxLock Microphone (PipeWire / PulseAudio), automatic | VoxLock_Microphone (VoxLock Microphone) |
+| Windows | Physical microphone, preferably WASAPI/MME | CABLE Input (playback endpoint) | CABLE Output (recording endpoint) |
+| macOS | Physical Core Audio microphone | BlackHole 2ch | BlackHole 2ch |
+
+Click **Start Isolation**. On the first start, missing model files are
+downloaded. Wait until the status reads **Isolation Active**, then select the
+virtual microphone in the calling application. Linux creates its virtual
+microphone only while isolation is running. Keep normal headphones or
+speakers selected for call playback; do not route call playback into the cable.
+
+### 4. Check what others will hear
+
+While processing, click **Record Comparison (5 seconds)** and use the
+**Play Original Recording** / **Play Isolated Recording** buttons to open the
+saved WAVs in your system audio player. Try speaking alongside another person
+(with their consent) and listen for both target intelligibility and remaining
+background voices. The level graphs show signal energy, not speaker identity
+or an isolation accuracy score.
+
+Also record from the virtual microphone in another app or make a test call:
+the comparison files are taken inside VoxLock, before the final device path,
+and cannot establish what a remote participant actually receives.
+
+Use **Stop Isolation** to stop capture and processing. To exit the application
+completely use Quit in the tray/menu. Closing the window normally hides it
+in the system tray if available, so the microphone can remain active.
+Closing during startup or after a processing failure requests shutdown instead.
+
+## How it works
+
+### Signal path
+
+```mermaid
+flowchart LR
+    A["Physical microphone<br/>Target voice + other voices + noise"] --> B["Audio capture<br/>16 kHz mono float32 PCM"]
+    R["Local voice reference WAV<br/>8 seconds"] --> E["VoxLock speaker enrollment<br/>Target voice representation"]
+    E --> M["VoxLock streaming<br/>INT8 ONNX extraction on CPU"]
+    B --> G["Optional Balanced activity gate"]
+    G --> M
+    M --> F["Bounded playback FIFO<br/>Model audio or silence"]
+    F --> V["Virtual audio device"]
+    V --> C["Calling application"]
+```
+
+This diagram shows the enrolled mode. In automatic first-speaker mode there
+is no reference WAV and the activity gate is not used. Windows and macOS
+resample between device-native rates and the model rate as needed.
+
+### Voice selection
+
+VoxLock Desktop delegates neural inference and speaker representation to the
+upstream VoxLock library. It does not implement its own neural network.
+
+| Voice selection | Underlying API | Behavior |
+| --- | --- | --- |
+| **Recorded profile (default/recommended)** | `model.stream(sample)` | Load the saved reference and condition the streaming model on that voice from the start. |
+| Automatic first speaker | `model.live()` | Let the upstream model select a speaker from live input. No stored sample is required. |
+
+The enrollment worker captures eight seconds of mono PCM, checks the sample
+duration (at least three seconds) and rejects recordings below -48 dBFS
+overall RMS or with malformed/non-finite PCM. Failed recordings and
+cancellation before atomic replacement preserve the previous reference.
+The saved reference is a WAV file,
+not just an embedding.
+When isolation starts, VoxLock loads the selected microphone's sample and
+establishes the target speaker representation via its enrollment model.
+
+#### Microphone-specific profiles
+
+Linux binds a profile to the PulseAudio source name and active port
+(e.g. internal versus headset microphone). Windows and macOS use the
+PortAudio host API, device name, default sample rate and input channel
+count, not the volatile device index. Profiles use a hashed identity in
+the directory name. This distinguishes common input paths but is not a hardware
+serial number: identical devices may be indistinguishable, and changed
+driver names, ports, API or rates may require re-enrollment. If multiple
+enumerated devices have the same identity, enrolled mode refuses to use
+them until a unique input is selected. Linux requires JSON-capable pactl
+for enrolled mode; older versions can still enumerate for automatic mode.
+A source with ports but no identifiable active port cannot be enrolled.
+
+The app checks the selected identity before and after opening capture and
+before saving enrollment; it checks again when starting isolation. If the
+selected input disappears or becomes ambiguous, Refresh Devices leaves the
+input unselected instead of silently switching to a different microphone.
+Select the intended microphone explicitly or reconnect and refresh.
+Stop isolation before switching microphones, including OS-level routing or
+Bluetooth profile changes: the app does not continuously monitor hot swaps.
+There is no automatic EQ, microphone calibration or cross-device voice
+adaptation. Matching profiles mitigate capture mismatch, but cannot undo
+physical microphone distortion or guarantee separation quality.
+
+**Automatic mode is not private from the first second:** it may pass
+unfiltered speech through while selecting a speaker, and a nearby person
+may become the target instead of you. Use the recorded profile when
+background speech must be suppressed from the start.
+
+### Real-time processing and buffering
+
+The application pins `voxlock==1.3.1` and constructs the model with
+`precision="int8"` and `threads=1`. Its streaming interface receives
+640 mono samples (40 ms) per iteration at 16 kHz. The model maintains
+streaming state and may return variable-length PCM chunks.
+
+- Capture and inference run in an isolation worker, separate from the Qt GUI.
+  A separate playback thread drains a bounded FIFO in 40 ms blocks.
+- The worker's output FIFO holds at most 500 ms of model-rate PCM. Underflow
+  is zero-filled; overflow discards oldest samples to bound the backlog.
+  Drivers and OS audio buffers can introduce additional latency and loss.
+- In enrolled mode, the application writes model output or silence, never
+  deliberately substitutes raw microphone audio on an inference failure.
+  Invalid or non-finite PCM and detected capture/playback failures stop
+  processing. Windows reported capture overflow also stops the session.
+- The UI displays input/output levels, processing statistics and status.
+  It does not measure isolation quality or end-to-end delay.
+
+Upstream VoxLock documents 24 ms **algorithmic** latency. This is not the
+latency experienced by a caller: capture blocks, model staging, FIFO,
+resampling, virtual drivers, the meeting app and network all contribute.
+There is no measured end-to-end latency guarantee.
+
+### How each operating system routes audio
+
+**Linux — PipeWire/PulseAudio compatibility layer**
+
+```text
+physical source -> parec -> VoxLock -> pacat
+    -> voxlock_desktop_sink (module-null-sink)
+    -> sink monitor -> voxlock_desktop_mic (module-remap-source)
+    -> calling app
+```
+
+The app creates the null sink and remapped recording source with `pactl`
+when processing starts, and unloads its modules on orderly shutdown.
+The displayed source description is `VoxLock_Microphone`; the internal source
+name is `voxlock_desktop_mic`. No kernel audio driver is installed by VoxLock.
+Both capture and playback request 16 kHz mono float32 PCM and 50 ms audio
+stream latency through PulseAudio tools. Those requests are not measurements.
+
+**Windows — PortAudio / sounddevice + virtual cable**
+
+```text
+physical mic -> PortAudio capture -> resample to 16 kHz -> VoxLock
+    -> resample to output rate -> CABLE Input -> VB-CABLE -> CABLE Output
+    -> calling app
+```
+
+The app uses blocking PortAudio streams and continuous SoXR resampling.
+It filters playback choices by recognized virtual cable names and excludes
+WDM-KS devices (unsupported blocking I/O); WASAPI and MME are preferred.
+The Windows input list is not proof that every listed recording endpoint is
+a real microphone: select the physical input yourself. In a VM, enable
+microphone passthrough/redirection. CABLE Output alone is not a physical mic.
+
+**macOS — Core Audio via PortAudio / sounddevice + BlackHole**
+
+```text
+physical mic -> Core Audio callback capture -> resample to 16 kHz
+    -> VoxLock -> resample to output rate -> stereo BlackHole 2ch
+    -> calling app
+```
+
+The app accepts BlackHole 2ch as its virtual playback output, excludes
+BlackHole from microphone inputs, and uses bounded callback queues. The
+processed mono audio is copied into both BlackHole channels. Physical
+speakers are not offered as the output. The app requests microphone permission
+via AVFoundation in the packaged build; source runs may require granting
+permission to the terminal or Python host.
+
+Windows and macOS virtual cable devices belong to the separate driver and can
+remain visible after VoxLock stops. Do not assume device presence means
+isolation is running.
+
+## Power and performance
+
+Open **Settings > Power & Performance**. Changes apply when starting the
+next isolation session.
+
+| | Maximum Quality (default) | Balanced (experimental) |
+| --- | --- | --- |
+| Inference | Continuous, every input block | Skips model work during quiet periods |
+| Voice selection | Enrolled or automatic | Enrolled only; automatic stays continuous |
+| Model memory | Model stays loaded | Model stays loaded |
+| Timing | Normal upstream streaming | 120 ms fixed logical PCM delay, not device latency |
+| Trade-off | Safest starting point for intelligibility | May save CPU work, but can miss quiet speech |
+
+Balanced is an energy-based activity detector, **not a speech classifier or
+another speaker recognition model**. It uses peak 10 ms RMS inside each
+40 ms capture block, with manual sleep/wake thresholds. Defaults:
+
+- Sleep below **-53 dBFS** for 600 ms; wake at or above **-48 dBFS**.
+- Between the thresholds, the detector retains its current active/sleep decision.
+- 80 ms lookahead and 120 ms total logical PCM staging delay; the model is
+  flushed at sleep, with its speaker and recurrent state retained.
+- Thresholds are adjustable in 1 dB steps within -95 to 0 dBFS, with sleep
+  strictly below wake. They persist and can be reset. No automatic calibration.
+
+If ambient noise prevents sleep, observe the Detector value while silent,
+raise the sleep threshold above typical ambient peaks and keep wake higher.
+For example, try -46 / -42 dBFS for a -50 dBFS background, then stop/start and
+test quiet speech and word onsets. Loud ambient noise or another person
+speaking can keep inference active; quiet target speech can be missed.
+Use Maximum Quality for important calls if Balanced degrades speech.
+
+Performance indicators include the detector's peak and effective thresholds,
+model duty (fraction of blocks sent to inference, excluding extra flush work),
+wake count, active-step wall time, process CPU and FIFO depth. Process CPU
+uses 100% for one logical core and includes the GUI/audio threads but not
+external audio-server processes. Model duty is not CPU utilization or battery
+savings. The Original Audio graph uses whole-block RMS, not detector peak RMS.
+
+With a recorded profile, both modes save sample-aligned five-second
+before/after comparisons (the worker waits for the delayed output tail).
+Automatic mode does not guarantee comparison alignment.
+
+## Model files and offline use
+
+On enrollment, no model download is needed. When starting isolation, the
+application checks for three app-local files:
+
+- `enroll.onnx` — enrollment model.
+- `chunk_int8.onnx` — streaming INT8 model.
+- `config.yaml` — model configuration.
+
+If the local validation fails, a separate downloader fetches model files via
+HTTPS from Hugging Face, pinned to revision
+`2413b292bc2c337bfc19a9802aaf3e011e68e9c4`.
+The GUI-controlled download has a 150-second deadline and can be cancelled
+with Cancel Startup or Quit. This deadline does not cover subsequent model
+initialization. Automatically downloaded files have a local SHA-256 manifest
+used to detect later corruption; it is not an independently signed upstream
+authenticity proof.
+
+Once valid model files and runtime dependencies are available, isolation can
+run offline. No global Hugging Face cache is required.
+
+If a download fails, the dialog gives the manual destination. Download the
+three files from the exact links in the
+[model installation guide](models/voxlock-v2-int8/README.md), place them in the
+same folder, then restart isolation. Manually supplied files are accepted
+without a manifest; remove a stale manifest if intentionally replacing files.
+A model that passes file checks can still fail to load or run.
+
+| Installation | Default model directory |
+| --- | --- |
+| Linux DEB | `~/.local/share/voxlock-desktop/models/voxlock-v2-int8/` |
+| Windows installed | `%LOCALAPPDATA%/Programs/VoxLock Desktop/models/voxlock-v2-int8/` (relative to executable) |
+| Linux/Windows source checkout | `<repository>/models/voxlock-v2-int8/` |
+| macOS (including source) | `~/Library/Application Support/VoxLockDesktop/models/voxlock-v2-int8/` |
+
+Linux respects XDG_DATA_HOME for packaged models. Set `VOXLOCK_MODEL_DIR`
+to a writable absolute directory to override the default. Do not make
+root-owned application folders world-writable or commit model weights to Git.
+
+## Privacy and limitations
+
+Microphone capture, speaker enrollment and inference run locally; the
+desktop code does not upload voice samples, comparison recordings or live
+microphone PCM. The model downloader requires network access if files
+are missing. Your calling application, separately, sends its selected audio
+to other participants according to its own behavior.
+
+The application creates voice recordings only for explicit enrollment and
+comparison requests. They are ordinary local WAV files, not encrypted by
+VoxLock. On POSIX, the app sets file permissions to 0600. Treat them as
+personal data, particularly the unfiltered recording.
+
+| Platform | User data directory | Diagnostic log |
+| --- | --- | --- |
+| Linux | `~/.local/share/voxlock-desktop/` | `~/.local/state/voxlock-desktop/logs/voxlock-desktop.log` |
+| Windows | `%LOCALAPPDATA%/VoxLockDesktop/` | `%LOCALAPPDATA%/VoxLockDesktop/logs/voxlock-desktop.log` |
+| macOS | `~/Library/Application Support/VoxLockDesktop/` | `~/Library/Logs/VoxLockDesktop/voxlock-desktop.log` |
+
+Linux honors XDG_DATA_HOME and XDG_STATE_HOME. Within the user data directory:
+
+- `profiles/<microphone-id>/my_voice.wav`: one reference per microphone/input path,
+  replaced only when re-enrolling that input.
+- `profiles/my_voice.wav`: legacy shared reference, if present; preserved but
+  no longer used automatically.
+- `previews/before.wav` and `previews/after.wav`: the most recent saved
+  comparison, overwritten on the next completed comparison.
+
+Delete these files manually when they are no longer needed; uninstalling the
+app is not a reliable way to erase personal data.
+
+Settings > Diagnostics allows disabling persistent diagnostic logging and,
+after disabling it, using **Delete Saved Logs**. Logging defaults to enabled;
+it rotates at 1 MB with two backups and may contain device names, paths,
+statuses and error messages, but not recorded microphone PCM. Disabling logs
+does not delete WAVs or models.
+
+**Important limitations:** target-speaker extraction is probabilistic. Similar
+voices, poor enrollment, reverberation, loud noise and overlapping speech can
+leave residual sound or distort target speech. No verified suppression score,
+physical end-to-end latency or battery saving is claimed. Slow machines and
+overloaded audio backends can drop samples. Failure handling in enrolled mode
+is not a system-wide privacy boundary: a calling app can select or fall back
+to the physical mic independently, and automatic mode has an intentional
+unfiltered phase. Verify the actual recipient audio before relying on VoxLock
+for sensitive conversations. There is no system-wide automatic routing or
+autostart service.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| No microphone / enrollment fails | Select a physical mic, confirm OS permission and input level, then Refresh Devices. On Linux check the active audio session; on Windows VM check passthrough. |
+| No virtual microphone | On Linux start isolation first; on Windows install VB-CABLE; on macOS install BlackHole 2ch. Select the correct endpoint in the calling app. |
+| Model download fails | Follow the displayed manual path and [model guide](models/voxlock-v2-int8/README.md), or check network connectivity. |
+| Other voices remain audible or your voice sounds distorted | Verify the calling app uses the virtual source; select the right physical microphone, record a clean sample for that input, disable automatic selection and compare Maximum Quality. |
+| Quiet words are clipped | Switch to Maximum Quality or lower the Balanced thresholds, then restart isolation and retest. |
+| Dropouts or delay | Check the process CPU and buffered audio readings, close competing workloads, and test the audio devices independently. |
+| Windows WDM-KS blocking error | Choose the WASAPI or MME variant of the device, not WDM-KS. |
+| macOS cannot capture | Check Privacy & Security > Microphone and Audio MIDI Setup. Verify BlackHole separately. |
+
+For Linux source or packaged runs, useful diagnostics include:
 
 ```bash
-sudo apt purge voxlock-desktop
+voxlock-desktop --debug --no-tray
+pactl info
+pactl list short sources
+pactl list short sinks
+pactl list short modules
+tail -n 100 "${XDG_STATE_HOME:-$HOME/.local/state}/voxlock-desktop/logs/voxlock-desktop.log"
 ```
 
-### Install the EXE on Windows 10/11 x64
+If a crash leaves stale virtual modules, close all VoxLock instances and
+identify only this app's modules by the names above; unload their IDs with
+`pactl unload-module ID` (remapped source first, then null sink).
+Never unload unrelated audio modules. A capture stall on Linux or macOS
+produces a timeout instead of waiting indefinitely (four seconds without
+capture data on Linux; four seconds to complete a block on macOS).
 
-1. Download and unpack the Windows workflow artifact.
-2. Run `VoxLockDesktop-0.0.4-windows-x64-setup.exe`.
-3. Install VoxLock Desktop into your user profile; no Python or Git required.
-4. Install [VB-CABLE](https://vb-audio.com/Cable/) separately
-   (it is a virtual audio driver, **not included** in the installer).
-5. In VoxLock Desktop, select your physical input microphone and VB-CABLE's
-   **CABLE Input** as the output. In calling apps choose **CABLE Output**.
-6. Record an eight-second voice profile and test local before/after recordings.
+When reporting a problem, include OS, application version, device/backend
+names, mode, reproduction steps and relevant redacted logs. Do not post voice
+recordings unless you deliberately consent to sharing their contents.
 
-The installer is **not code-signed**. Windows SmartScreen may show a
-reputation warning; only run the installer you downloaded from your own
-GitHub Actions run. The app creates Start Menu shortcuts and offers a
-desktop shortcut, and it can be uninstalled through Windows Settings.
-User voice profiles remain after uninstall.
+## Development
 
-Since v0.0.2, model weights download to the app-local folder rather than
-the global Hugging Face cache. Existing user profiles are retained on upgrade.
+Python 3.10+ is declared in the package metadata; CI uses Python 3.11–3.13
+on Linux/Windows and 3.12 on macOS. Use a virtual environment and a working
+desktop audio session.
 
-### Build installers locally
+### Run from source
 
-Linux (Debian 13 with Python 3.12 and development dependencies):
+Linux (Debian 13):
+
+```bash
+sudo apt update
+sudo apt install git python3-venv pulseaudio-utils libegl1 libgl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0
+git clone https://github.com/haarardin/voxlock-desktop.git
+cd voxlock-desktop
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
+voxlock-desktop --debug --no-tray
+```
+
+Windows (PowerShell; install VB-CABLE separately):
+
+```powershell
+git clone https://github.com/haarardin/voxlock-desktop.git
+cd voxlock-desktop
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e ".[windows]"
+voxlock-desktop
+```
+
+macOS (native Python 3.12; install BlackHole separately):
+
+```bash
+git clone https://github.com/haarardin/voxlock-desktop.git
+cd voxlock-desktop
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
+voxlock-desktop
+```
+
+The Intel macOS dependency pins in
+[pyproject.toml](pyproject.toml) address native ONNX Runtime wheel
+availability and PyObjC/CoreMedia import compatibility.
+
+### Test and inspect
+
+```bash
+python -m pip install -e ".[windows]" pytest
+python -m pytest -q
+python -m compileall -q src
+python -m voxlock_desktop --download-model
+python -m voxlock_desktop --smoke-model
+python -m voxlock_desktop --smoke-test --no-tray
+```
+
+The GUI's automatic downloader is bounded by the parent process; the
+standalone --download-model command has its own per-file network limits.
+
+For an offline comparison of continuous and gated processing CPU time
+using existing local audio:
+
+```bash
+python tools/benchmark_activity.py --profile /path/to/my_voice.wav \
+    --audio /path/to/conversation.wav --repeats 3 \
+    --sleep-db -53 --wake-db -48
+```
+
+The benchmark excludes model load/enrollment, GUI and real audio devices;
+it reports processing timing and model duty, not battery drain or
+device-to-device latency.
+
+### Build installers
+
+Build on the target operating system with Python 3.12. See the
+[Linux/Windows](.github/workflows/build-installers.yml) and
+[macOS](.github/workflows/build-macos.yml) workflows for exact CI dependencies.
+
+Linux:
 
 ```bash
 python -m pip install . 'pyinstaller>=6.15,<7'
@@ -180,7 +563,7 @@ python packaging/build_bundle.py --target linux
 bash packaging/linux/build_deb.sh
 ```
 
-Windows (Python 3.12, Inno Setup 6, Windows PowerShell):
+Windows (Inno Setup 6 and PowerShell):
 
 ```powershell
 python -m pip install ".[windows]" "pyinstaller>=6.15,<7" pillow
@@ -193,312 +576,33 @@ $icon = (Resolve-Path ".\build\icons\voxlock.ico").Path
 & $iscc "/DAppVersion=$version" "/DBundleDir=$bundle" "/DIconPath=$icon" "packaging\windows\VoxLockDesktop.iss"
 ```
 
-The workflows smoke-test frozen app startup. They **do not** test microphone
-input, actual speaker separation, or VB-CABLE interaction on physical hardware.
-
-## Linux: Debian 13 / KDE / PipeWire
-
-Requirements: Python 3.10+, microphone, running PipeWire with pipewire-pulse
-(or PulseAudio), and pulseaudio-utils.
-
-~~~bash
-sudo apt update
-sudo apt install python3-venv pulseaudio-utils
-git clone https://github.com/haarardin/voxlock-desktop.git
-cd voxlock-desktop
-git checkout main
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e .
-voxlock-desktop --debug --no-tray
-~~~
-
-For this branch, the app downloads missing models on first processing start,
-or accepts manual weights in `models/voxlock-v2-int8/`. No staging command,
-Hugging Face global cache, or ONNX files committed to Git are necessary.
-
-1. Select your real microphone and record an **8-second voice profile**.
-2. Click **Start processing**; wait for the enabled status.
-3. In Discord, Telegram or the browser select **VoxLock_Microphone**
-   (display name **VoxLock Microphone**) as your input.
-4. To compare, click **Record comparison (5 seconds)** and open the
-   locally saved before/after WAVs using the interface.
-5. Stop the app when finished; its virtual audio modules are unloaded.
-
-### Run directly from Python (no application package installation)
-
-From the repository root, with the runtime dependencies already installed
-in a virtual environment:
+macOS:
 
 ```bash
-source .venv/bin/activate
-export PYTHONPATH="$PWD/src"
-python -m voxlock_desktop --download-model
-python -m voxlock_desktop --smoke-model
-python -m voxlock_desktop --debug --no-tray
+python -m pip install . 'pyinstaller>=6.15,<7' pillow
+python packaging/generate_icon.py --out build/icons/voxlock.icns
+python packaging/build_bundle.py --target macos
+bash packaging/macos/build_dmg.sh
 ```
 
-If needed, install only runtime dependencies in the venv:
-`python -m pip install "PySide6>=6.6,<7" "numpy>=1.24" "soxr>=0.3" "soundfile>=0.12" "voxlock==1.3.1"`.
-No PyInstaller build or DEB installation is required.
+### Code map
 
-## Debugging startup or missing voice recordings (Debian)
+| Source | Responsibility |
+| --- | --- |
+| [app.py](src/voxlock_desktop/app.py), [ui.py](src/voxlock_desktop/ui.py) | Qt lifecycle, settings, tray, controls and diagnostic CLI |
+| [engine.py](src/voxlock_desktop/engine.py) | Enrollment, model initialization, streaming inference, output FIFO and comparison WAVs |
+| [devices.py](src/voxlock_desktop/devices.py) | Device enumeration, Linux/Windows/macOS audio sessions, resampling |
+| [activity.py](src/voxlock_desktop/activity.py) | Balanced detector, lookahead and fixed-delay streaming wrapper |
+| [model_store.py](src/voxlock_desktop/model_store.py), [model_download.py](src/voxlock_desktop/model_download.py) | Local model paths, validation and pinned download |
+| [logging_setup.py](src/voxlock_desktop/logging_setup.py), [single_instance.py](src/voxlock_desktop/single_instance.py) | Diagnostics and single GUI instance |
+| [tests/](tests/), [tools/](tools/) | Unit tests, model smoke tests and benchmark |
+| [packaging/](packaging/), [.github/workflows/](.github/workflows/) | Frozen bundles, installer scripts and CI |
 
-Update the main branch (or check out the specific release tag to reproduce a release):
+CI checks unit tests, packaged startup and actual pinned-model inference
+with synthetic signals, including activity-gate behavior. Temporary model
+weights used by build checks are not bundled in installers. Passing CI does
+not establish speech separation quality, physical mic capture, virtual driver
+routing, long-call latency or battery savings.
 
-~~~bash
-git fetch origin
-git switch main
-git pull --ff-only
-source .venv/bin/activate
-python -m pip install -e .
-voxlock-desktop --debug --no-tray 2>&1 | tee ~/voxlock-desktop-terminal.log
-~~~
-
-The app now logs startup and microphone capture events to both stderr and a
-persistent log. The Linux log location defaults to:
-
-~~~text
-~/.local/state/voxlock-desktop/logs/voxlock-desktop.log
-~~~
-
-The `--no-tray` option disables the KDE tray while diagnosing window issues.
-The microphone recording card shows status/progress next to its button,
-and an error dialog appears if capture fails. Capture stalls time out after
-4 seconds without data rather than waiting forever.
-
-Read the last errors with:
-
-~~~bash
-tail -n 100 ~/.local/state/voxlock-desktop/logs/voxlock-desktop.log
-pactl info
-pactl list short sources
-~~~
-
-When the log reports no microphone audio, test physical input with PulseAudio
-tools separately. The app expects an actual input source (not a sink monitor).
-Ctrl+C in the terminal now requests a clean shutdown.
-
-The virtual microphone is only available while processing is running.
-It uses PulseAudio-compatible modules available through PipeWire. No root
-permissions are needed to run the application. You can cancel startup
-while the model is loading, although an in-progress download may need
-to finish before the worker exits.
-
-## Windows 10/11
-
-Requires Python 3.10+ (3.11 recommended), a real microphone, and a
-**separately installed** virtual audio cable, e.g. [VB-CABLE](https://vb-audio.com/Cable/).
-
-In PowerShell:
-
-~~~powershell
-git clone https://github.com/haarardin/voxlock-desktop.git
-cd voxlock-desktop
-git checkout main
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -e ".[windows]"
-voxlock-desktop
-~~~
-
-In VoxLock Desktop select the real mic under **Input** and the virtual
-cable *playback* endpoint under **Output** (usually **CABLE Input (VB-Audio
-Virtual Cable)**). In the calling application select the virtual cable
-*recording* endpoint (usually **CABLE Output (VB-Audio Virtual Cable)**).
-
-For safety, VoxLock Desktop only lists recognized **virtual cable**
-playback endpoints; physical speakers and headphones are intentionally
-excluded from the output selector. If no virtual output is found, install
-and activate VB-CABLE first. Device names differ by driver and Windows
-host API. VB-CABLE is not bundled or installed by VoxLock Desktop.
-
-## Windows audio devices and virtual machines
-
-VoxLock uses PortAudio's blocking input/output API. Windows **WDM-KS**
-does not implement its blocking-stream operations and may return
-`PaErrorCode -9999: Blocking API not supported yet`. These WDM-KS
-variants are now excluded from device selection. Prefer **Windows WASAPI**
-or **MME** variants of your physical microphone and VB-CABLE playback
-device. Device selection is separate from the model download process.
-
-If Windows is running in a virtual machine without a microphone, it is
-normal that voice enrollment and isolation cannot start. Configure
-microphone passthrough / redirection in the virtual machine, or run the
-application on a Windows machine with a microphone. The `CABLE Output`
-recording endpoint is **not** a substitute for a physical microphone:
-it captures audio sent to VB-CABLE, not your speech.
-
-## Experimental power saving
-
-In Settings > Power & Performance select **Balanced** and restart isolation.
-Maximum Quality (continuous inference) remains the default until real-hardware
-speech and power measurements validate the new mode. Balanced is available only
-with an enrolled voice profile. Automatic first-speaker mode remains continuous
-and retains its existing pass-through behavior during speaker selection.
-
-Balanced keeps ONNX loaded but skips inference in quiet periods. It uses peak
-10-ms RMS within each 40-ms block, manually configured thresholds, hysteresis,
-600-ms hangover, and 80-ms lookahead. The output has a fixed 120-ms logical PCM
-delay (including overlap-add staging; not an end-to-end latency measurement).
-No replay bursts or accumulating pre-roll delay are intended. The existing
-device/writer queues can still add latency or drop audio under overload.
-The stream is flushed once at sleep and retains its voice/LSTM state across
-segments. Output is always filtered PCM or silence in enrolled mode.
-
-In Settings > Power & Performance, Balanced exposes a manual activity range
-(default **sleep below -53 dBFS**, **wake at or above -48 dBFS**).
-Both thresholds can be adjusted in 1 dB steps within -95 to 0 dBFS, with
-sleep strictly below wake. Between the thresholds the detector retains its
-current active/sleep decision; falling below the sleep threshold for 600 ms
-allows inference to sleep. Settings persist, apply on the next Start Isolation,
-and can be reset. There is no automatic noise-floor adaptation. If room
-noise is near -50 dBFS, try sleep -46 and wake -42 dBFS, and verify quiet speech.
-The detector measures peak 10-ms RMS, not the full-block level shown in the
-Original Audio graph. The performance status reports the most recent detector
-level and the thresholds actually used by the running session, so users can
-tune the manual range without confusing the two different RMS measurements.
-
-### Tune Balanced for your microphone
-
-1. Record your voice profile; leave automatic first-speaker selection off.
-2. Select Balanced and restart isolation. Observe the Detector reading while silent.
-3. If ambient noise prevents sleep after speaking, raise the sleep threshold
-   above the ambient peak and keep wake above sleep. For example, try -46 / -42
-   dBFS for a -50 dBFS background, then retest with real microphone peaks.
-4. Stop and start isolation after changes. Verify that inference returns to
-   Sleep, then resumes without clipping the beginning of your speech.
-5. Check quiet speech and competing voices against Maximum Quality. Reset
-   the range if necessary; switch back to Maximum Quality if quality suffers.
-
-The two thresholds form hysteresis: at or above wake starts inference;
-below sleep for 600 ms permits sleep. Values between them retain the current
-active/sleep decision. This is manual energy gating, not a VAD or speaker classifier.
-
-The activity detector is not a speech classifier: loud steady noise may keep
-the model awake, and sufficiently quiet speech may be missed. Compare against
-Maximum Quality before enabling it for important calls. The UI reports model
-duty cycle (fraction of blocks sent to inference, excluding extra flush work),
-wake count, active-step wall time and FIFO depth. A separate process CPU
-measurement uses process CPU time divided by elapsed time (100% means one
-fully utilized logical core); it includes the GUI and audio threads but not
-external audio-server processes. Model duty cycle is not CPU utilization.
-With a recorded voice profile, comparison WAVs in both Balanced and Maximum
-Quality cover the same requested five-second PCM interval. The worker waits
-for the delayed output tail and slices variable-length model output by its
-sample position. Automatic first-speaker mode retains its original comparison
-behavior; alignment is not guaranteed in that mode. Neither comparison is
-an end-to-end device latency test. Invalid model PCM stops processing instead
-of entering the playback FIFO. On Windows, a reported microphone input
-overflow stops processing rather than silently joining discontinuous audio;
-restart isolation or enrollment after resolving the capture overload.
-The VoxLock package is pinned to 1.3.1, the verified push/flush API version.
-No new model or native dependency is needed. The installer CI on all three
-operating systems tests the actual pinned model against a fixed-delay reference
-and checks that synthetic digital silence performs zero gated inference calls.
-Synthetic CPU timing in the smoke check is informational, not a hardware
-performance guarantee; models downloaded by CI remain temporary.
-
-### Measure processing CPU
-
-Use an existing voice profile and representative local recording (including
-silence, background noise and speech). Run from the repository after installing
-the application dependencies and downloading the pinned model:
-
-```bash
-python tools/benchmark_activity.py --profile /path/to/my_voice.wav \
-    --audio /path/to/conversation.wav --repeats 3 \
-    --sleep-db -53 --wake-db -48
-```
-
-The benchmark alternates modes and reports median process CPU seconds,
-elapsed processing time, model duty cycle, manual thresholds and wake/flush counts.
-Pass the same thresholds as in Settings to reproduce the configured detector. It excludes
-model load and enrollment, audio devices and GUI; it is not a battery or
-end-to-end latency benchmark. No recordings are uploaded or saved. On actual
-hardware, compare OS CPU usage, battery drain, onset/ending intelligibility,
-quiet speech, background voices and long-duration delay separately.
-
-## Diagnostics: switch logging on or off
-
-Open **Settings → Diagnostics** and uncheck **Enable diagnostic file
-logging** to stop future log writes immediately. The choice is saved
-between launches, including model-downloader subprocesses; application
-errors still appear in the UI when file logging is off.
-
-With logging off, click **Delete Saved Logs** to remove previous
-`voxlock-desktop.log` files and rotated backups, without touching voice
-profiles, model weights, or comparison recordings.
-
-Logging starts **enabled by default** for troubleshooting; you can turn it
-back on at any time. The rotating log is limited to 1 MB plus two backup
-files (about 3 MB total). Locations:
-
-- Windows: `%LOCALAPPDATA%\\VoxLockDesktop\\logs\\voxlock-desktop.log`
-- Linux: `~/.local/state/voxlock-desktop/logs/voxlock-desktop.log`
-
-## Voice selection and privacy
-
-For the recommended enrolled mode, the app saves an 8-second voice sample
-locally and uses VoxLock's **model.stream(sample)** to select that voice.
-No neural network training or upload of the microphone audio occurs.
-
-The optional automatic first-speaker mode uses **model.live()**. It passes
-unfiltered speech through during voice selection and may choose another
-person. Avoid this mode if suppressing background voices from the first
-second is important.
-
-ONNX weights are downloaded on demand into the application's local model
-folder and used locally. Microphone audio is never uploaded. The microphone is not uploaded. The voice profile and
-five-second comparisons are saved only on request under:
-
-- Linux: ~/.local/share/voxlock-desktop (or XDG_DATA_HOME/voxlock-desktop)
-- Windows: %LOCALAPPDATA%/VoxLockDesktop
-
-The comparison WAVs **contain voice recordings**. Delete them when done;
-each new comparison overwrites the previous one.
-
-## Design reference
-
-Save the UI image from the chat in **[assets/reference/](assets/reference/README.md)**,
-for example under the name **voxlock-desktop-concept.png**.
-The running desktop UI is implemented in **src/voxlock_desktop/ui.py**.
-
-## Development
-
-~~~bash
-python -m pip install -e ".[windows]" pytest
-python -m pytest -q
-python -m compileall -q src
-~~~
-
-Project layout:
-
-~~~text
-src/voxlock_desktop/
-  app.py        Qt application entry point
-  ui.py         Styled interactive interface
-  style.py      Shared dark styling for Linux/Windows
-  engine.py     VoxLock worker, profile capture, bounded output FIFO
-  devices.py    PipeWire/PulseAudio and Windows PortAudio backends
-assets/reference/
-tests/
-.github/workflows/
-~~~
-
-## Known limitations
-
-This is an **MVP with test installers**, not a signed production release;
-there is no autostart service yet. VoxLock documents 24 ms **algorithmic** latency, but full end-to-end
-latency is unmeasured and larger. A slow CPU can cause dropouts. Devices
-may reject the selected audio format. Windows virtual mic needs an external
-driver. On Linux, crash leftovers can be inspected with
-**pactl list short modules** and removed by module ID with **pactl
-unload-module ID** only after confirming they belong to this app.
-
-When processing fails, the app is designed to stop rather than
-intentionally fall back to the raw mic. As with any experimental audio
-application, verify what a call recipient actually hears before relying
-on it for privacy-sensitive conversations.
+See the [v0.0.4 release notes](packaging/release-notes-v0.0.4.md) for the
+change history.

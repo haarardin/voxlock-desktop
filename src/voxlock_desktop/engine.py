@@ -10,6 +10,8 @@ from pathlib import Path
 import logging
 import os
 import platform
+import re
+import tempfile
 import subprocess
 import sys
 import threading
@@ -19,7 +21,7 @@ import numpy as np
 import soundfile as sf
 from PySide6.QtCore import QThread, Signal
 
-from .devices import BLOCK, SAMPLE_RATE, make_session
+from .devices import BLOCK, SAMPLE_RATE, make_session, require_input_profile
 from .activity import (
     ActivityGatedStream, MODE_BALANCED, MODE_CONTINUOUS, MODES, OUTPUT_DELAY_BLOCKS,
     DEFAULT_SLEEP_DB, DEFAULT_WAKE_DB, validate_thresholds,
@@ -41,8 +43,11 @@ def data_directory() -> Path:
     return base / "voxlock-desktop"
 
 
-def profile_file() -> Path:
-    return data_directory() / "profiles" / "my_voice.wav"
+def profile_file(profile_id: str) -> Path:
+    """A separate reference per enumerated microphone/input path."""
+    if not isinstance(profile_id, str) or not re.fullmatch(r"[0-9a-f]{64}", profile_id):
+        raise ValueError("Invalid microphone profile identity")
+    return data_directory() / "profiles" / profile_id / "my_voice.wav"
 
 
 def write_private_wav(path: Path, audio: np.ndarray) -> None:
@@ -56,6 +61,30 @@ def write_private_wav(path: Path, audio: np.ndarray) -> None:
         raise
     if os.name == "posix":
         os.chmod(path, 0o600)
+
+
+def save_profile(path: Path, audio: np.ndarray, cancelled: threading.Event) -> bool:
+    """Replace only a completed profile; failed or cancelled writes keep the old WAV."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".voice-", suffix=".wav", dir=path.parent)
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        write_private_wav(temporary, audio)
+        if cancelled.is_set():
+            return False
+        os.replace(temporary, path)
+        return True
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def capture_pcm_block(session) -> np.ndarray:
+    """The enrollment WAV and live model must see the same valid mono PCM."""
+    pcm = np.asarray(session.read(), dtype=np.float32)
+    if pcm.shape != (BLOCK,) or not np.all(np.isfinite(pcm)):
+        raise RuntimeError("Capture returned invalid mono PCM")
+    return pcm
 
 
 def level_db(samples: np.ndarray) -> float:
@@ -119,29 +148,34 @@ class EnrollmentWorker(QThread):
     success = Signal(str)
     failure = Signal(str)
 
-    def __init__(self, microphone: str, duration: int = 8, parent=None):
+    def __init__(self, microphone: str, duration: int = 8, parent=None, *, profile_id: str):
         super().__init__(parent)
         self.microphone = microphone
+        self.profile_id = profile_id
         self.duration = duration
         self.cancelled = threading.Event()
+        self.saved = False
         self.session = None
 
     def cancel(self):
         self.cancelled.set()
-        if self.session:
-            self.session.abort_capture()
+        session = self.session
+        if session is not None:
+            session.abort_capture()
 
     def run(self):
         samples = []
         try:
             logger.info("Enrollment starting: microphone=%s, duration=%ss",
                         self.microphone, self.duration)
+            require_input_profile(self.microphone, self.profile_id)
             self.session = make_session(self.microphone, create_output=False)
             self.session.open()
+            require_input_profile(self.microphone, self.profile_id)
             for frame in range(int(self.duration * SAMPLE_RATE / BLOCK)):
                 if self.cancelled.is_set():
                     return
-                samples.append(self.session.read())
+                samples.append(capture_pcm_block(self.session).copy())
                 if frame % 5 == 0:
                     self.progress.emit(min(100, int(100 * (frame + 1) * BLOCK /
                                                     (self.duration * SAMPLE_RATE))))
@@ -152,8 +186,11 @@ class EnrollmentWorker(QThread):
                 raise ValueError("Voice profile must contain at least 3 seconds.")
             if level_db(audio) < -48:
                 raise ValueError("Voice sample is too quiet. Move closer and try again.")
-            path = profile_file()
-            write_private_wav(path, audio)
+            require_input_profile(self.microphone, self.profile_id)
+            path = profile_file(self.profile_id)
+            if not save_profile(path, audio, self.cancelled):
+                return
+            self.saved = True
             self.progress.emit(100)
             logger.info("Enrollment complete, voice sample saved: %s", path)
             self.success.emit(str(path))
@@ -179,11 +216,13 @@ class IsolationWorker(QThread):
 
     def __init__(self, microphone: str, output: str | None,
                  voice_sample: str | None, parent=None, *, power_mode=MODE_CONTINUOUS,
-                 sleep_db=DEFAULT_SLEEP_DB, wake_db=DEFAULT_WAKE_DB):
+                 sleep_db=DEFAULT_SLEEP_DB, wake_db=DEFAULT_WAKE_DB,
+                 profile_id: str | None = None):
         super().__init__(parent)
         self.microphone = microphone
         self.output = output
         self.voice_sample = voice_sample
+        self.profile_id = profile_id
         if power_mode not in MODES:
             raise ValueError("Unsupported power mode")
         self.power_mode = power_mode
@@ -328,6 +367,10 @@ class IsolationWorker(QThread):
             # deadline. VoxLock itself never downloads or uses the HF cache.
             if self.cancelled.is_set():
                 return
+            if self.profile_id is not None:
+                require_input_profile(self.microphone, self.profile_id)
+                if self.voice_sample is None or Path(self.voice_sample) != profile_file(self.profile_id):
+                    raise RuntimeError("Voice sample does not match the selected microphone profile.")
             model_dir = self._ensure_model()
             if self.cancelled.is_set():
                 return
@@ -350,8 +393,12 @@ class IsolationWorker(QThread):
                     stream, sleep_db=self.sleep_db, wake_db=self.wake_db
                 )
                 stream = gate
+            if self.profile_id is not None:
+                require_input_profile(self.microphone, self.profile_id)
             self.session = make_session(self.microphone, self.output)
             self.session.open()
+            if self.profile_id is not None:
+                require_input_profile(self.microphone, self.profile_id)
             logger.info("Audio capture and virtual output initialized")
             if self.cancelled.is_set():
                 return
@@ -373,11 +420,9 @@ class IsolationWorker(QThread):
             cpu_mark = time.process_time()
             wall_mark = time.monotonic()
             while not self.cancelled.is_set():
-                pcm = np.asarray(self.session.read(), dtype=np.float32)
+                pcm = capture_pcm_block(self.session)
                 if self.cancelled.is_set():
                     break
-                if pcm.shape != (BLOCK,) or not np.all(np.isfinite(pcm)):
-                    raise RuntimeError("Capture returned invalid mono PCM")
                 before_work = gate.active_blocks + gate.flushes if gate else 0
                 t0 = time.monotonic()
                 filtered = np.asarray(stream.push(pcm), dtype=np.float32)
