@@ -195,7 +195,10 @@ upstream VoxLock library. It does not implement its own neural network.
 
 The enrollment worker captures eight seconds of mono PCM, checks the sample
 duration (at least three seconds) and rejects recordings below -48 dBFS
-overall RMS. The saved reference is a WAV file, not just an embedding.
+overall RMS or with malformed/non-finite PCM. Failed recordings and
+cancellation before atomic replacement preserve the previous reference.
+The saved reference is a WAV file,
+not just an embedding.
 When isolation starts, VoxLock loads the selected microphone's sample and
 establishes the target speaker representation via its enrollment model.
 
@@ -211,10 +214,13 @@ driver names, ports, API or rates may require re-enrollment. If multiple
 enumerated devices have the same identity, enrolled mode refuses to use
 them until a unique input is selected. Linux requires JSON-capable pactl
 for enrolled mode; older versions can still enumerate for automatic mode.
+A source with ports but no identifiable active port cannot be enrolled.
 
-The app checks the selected identity when opening capture and before saving
-enrollment; it checks again after isolation startup. If devices are moved
-or changed, refresh the device list and select the intended microphone.
+The app checks the selected identity before and after opening capture and
+before saving enrollment; it checks again when starting isolation. If the
+selected input disappears or becomes ambiguous, Refresh Devices leaves the
+input unselected instead of silently switching to a different microphone.
+Select the intended microphone explicitly or reconnect and refresh.
 Stop isolation before switching microphones, including OS-level routing or
 Bluetooth profile changes: the app does not continuously monitor hot swaps.
 There is no automatic EQ, microphone calibration or cross-device voice

@@ -88,13 +88,14 @@ def test_profiles_are_separate_and_cancel_preserves_old_sample(tmp_path, monkeyp
         engine.profile_file("../other")
 
 
-def test_enrollment_rejects_changed_device_without_saving(monkeypatch, tmp_path):
+@pytest.mark.parametrize("fail_check", [2, 3])
+def test_enrollment_rejects_changed_device_without_saving(monkeypatch, tmp_path, fail_check):
     identity = devices.profile_identity("Linux", "mic", "internal")
     monkeypatch.setattr(engine, "data_directory", lambda: tmp_path)
     calls = []
     def check(key, expected):
         calls.append((key, expected))
-        if len(calls) == 2:
+        if len(calls) == fail_check:
             raise RuntimeError("Microphone identity changed")
     class Session:
         def open(self): pass
@@ -136,3 +137,65 @@ def test_failed_profile_write_keeps_previous_file(monkeypatch, tmp_path):
         engine.save_profile(path, pcm * 2, cancelled)
     assert path.read_bytes() == previous
     assert not list(path.parent.glob(".voice-*.wav"))
+
+
+@pytest.mark.parametrize("active_port", [None, "", {}, {"description": "Internal"}, 42])
+def test_linux_unknown_active_port_with_routes_has_no_profile(monkeypatch, active_port):
+    monkeypatch.setattr(devices, "is_linux", lambda: True)
+    monkeypatch.setattr(devices.shutil, "which", lambda _: "/usr/bin/pactl")
+    items = [{"name": "alsa_input.card", "ports": [{"name": "internal-mic"},
+                                                   {"name": "headset-mic"}],
+              "active_port": active_port},
+             {"name": "alsa_input.usb", "ports": [], "active_port": None}]
+    monkeypatch.setattr(devices, "_pactl", lambda *args: json.dumps(items))
+    routed, usb = devices.list_inputs()
+    assert routed.profile_id is None
+    assert usb.profile_id == devices.profile_identity("Linux", usb.key, "")
+
+
+@pytest.mark.parametrize("response", ["invalid JSON", "{}", "null"])
+def test_linux_unusable_json_keeps_only_automatic_input(monkeypatch, response):
+    monkeypatch.setattr(devices, "is_linux", lambda: True)
+    monkeypatch.setattr(devices.shutil, "which", lambda _: "/usr/bin/pactl")
+    monkeypatch.setattr(devices, "_pactl", lambda *args: response if args[0].startswith("--format")
+                        else "1\talsa_input.usb\tmodule-alsa-card.c\n2\tsink.monitor")
+    inputs = devices.list_inputs()
+    assert [item.key for item in inputs] == ["alsa_input.usb"]
+    assert inputs[0].profile_id is None
+
+
+@pytest.mark.parametrize("bad_pcm", [
+    np.full(640, np.nan, dtype=np.float32),
+    np.full(640, np.inf, dtype=np.float32),
+    np.ones((640, 2), dtype=np.float32),
+    np.ones(639, dtype=np.float32),
+])
+def test_invalid_capture_does_not_replace_enrollment(monkeypatch, tmp_path, bad_pcm):
+    identity = devices.profile_identity("Linux", "mic", "internal")
+    monkeypatch.setattr(engine, "data_directory", lambda: tmp_path)
+    monkeypatch.setattr(engine, "require_input_profile", lambda *args: None)
+    path = engine.profile_file(identity)
+    pcm = np.full(640, 0.25, dtype=np.float32)
+    assert engine.save_profile(path, pcm, threading.Event())
+    previous = path.read_bytes()
+    session = SimpleNamespace(open=lambda: None, read=lambda: bad_pcm, close=lambda: None)
+    monkeypatch.setattr(engine, "make_session", lambda *args, **kw: session)
+    worker = engine.EnrollmentWorker("mic", duration=3, profile_id=identity)
+    errors = []
+    worker.failure.connect(errors.append)
+    worker.run()
+    assert errors and "invalid mono PCM" in errors[0]
+    assert not worker.saved
+    assert path.read_bytes() == previous
+
+
+def test_isolation_rejects_profile_from_another_microphone(monkeypatch, tmp_path):
+    a, b = "a" * 64, "b" * 64
+    monkeypatch.setattr(engine, "data_directory", lambda: tmp_path)
+    monkeypatch.setattr(engine, "require_input_profile", lambda *args: None)
+    worker = engine.IsolationWorker("0", None, str(engine.profile_file(b)), profile_id=a)
+    monkeypatch.setattr(worker, "_ensure_model", lambda: pytest.fail("Must check profile first"))
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert errors and "does not match" in errors[0]

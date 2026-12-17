@@ -371,8 +371,23 @@ def test_microphone_switch_selects_only_matching_profile(monkeypatch, tmp_path):
         assert window._selected_profile() == path_b
         window.input_combo.setCurrentIndex(1)
         assert window._selected_profile() == path_a
+        window._preview_saved("old-before.wav", "old-after.wav")
+        assert window.before_button.isEnabled()
+        inputs[:] = [devices.Device("0", "Mic B", b)]
+        window.refresh_devices()
+        assert window.input_combo.currentIndex() == -1
+        assert window._selected_profile() is None
+        assert window.preview_paths is None
+        assert not window.before_button.isEnabled() and not window.after_button.isEnabled()
+        window.start_processing()
+        assert window.worker is None
+        inputs.append(devices.Device("1", "Mic A", a))
+        window.refresh_devices()
+        assert window._selected_profile() == path_a
         inputs[:] = [devices.Device("0", "Ambiguous mic", None)]
         window.refresh_devices()
+        assert window.input_combo.currentIndex() == -1
+        window.input_combo.setCurrentIndex(0)
         assert "ambiguous" in window.profile_status.text()
         window.start_processing()
         assert window.worker is None
@@ -381,6 +396,12 @@ def test_microphone_switch_selects_only_matching_profile(monkeypatch, tmp_path):
         window.auto_mode.setChecked(True)
         window.start_processing()
         assert window.worker is not None and window.worker.voice_sample is None
+        first_worker = window.worker
+        # A QThread can already have stopped while its queued finished signal
+        # has not yet been processed. Do not replace it or start enrollment.
+        window.start_processing()
+        window.toggle_enrollment()
+        assert window.worker is first_worker and window.recorder is None
         window.stop_processing()
         window._worker_finished()
     finally:
@@ -392,3 +413,40 @@ def test_microphone_switch_selects_only_matching_profile(monkeypatch, tmp_path):
             else:
                 settings.remove(key)
         settings.sync()
+
+
+def test_enrollment_cleanup_cannot_be_overtaken_by_new_worker(monkeypatch):
+    from voxlock_desktop import ui
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(enable_tray=False)
+    monkeypatch.setattr(ui.EnrollmentWorker, "start", lambda worker: None)
+    window.input_combo.clear()
+    window._input_profiles["mock"] = "a" * 64
+    window.input_combo.addItem("Mock mic", "mock")
+    key = "input_profile_id"
+    old = window.settings.contains(key), window.settings.value(key)
+    try:
+        window.toggle_enrollment()
+        first_recorder = window.recorder
+        assert first_recorder is not None and not first_recorder.isRunning()
+        window.toggle_enrollment()
+        window.auto_mode.setChecked(True)
+        window.start_processing()
+        assert window.recorder is first_recorder and window.worker is None
+        # A cancellation arriving after the atomic replacement must not
+        # report a cancelled recording if the new reference was committed.
+        first_recorder.saved = True
+        first_recorder.cancelled.set()
+        window.record_feedback.setText("Voice profile saved successfully.")
+        window._enrollment_done()
+        assert "saved successfully" in window.record_feedback.text()
+    finally:
+        if window.recorder is not None:
+            window._enrollment_done()
+        if old[0]:
+            window.settings.setValue(key, old[1])
+        else:
+            window.settings.remove(key)
+        window.settings.sync()
+        window.deleteLater()
+        app.processEvents()

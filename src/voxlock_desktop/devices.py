@@ -90,6 +90,8 @@ def list_inputs() -> list[Device]:
         try:
             # Distinguish internal and headset mics exposed through one source.
             items = json.loads(_pactl("--format=json", "list", "sources"))
+            if not isinstance(items, list):
+                raise ValueError("Unexpected pactl source list")
         except (subprocess.CalledProcessError, ValueError):
             # Older pactl lacks JSON output. Keep automatic mode usable, but
             # do not bind recorded profiles to an unknown input port.
@@ -99,16 +101,22 @@ def list_inputs() -> list[Device]:
                     sources.append(Device(parts[1], parts[1]))
             return sources
         for item in items:
-            name = item["name"]
-            if name.endswith(".monitor") or name == SOURCE_NAME:
+            if not isinstance(item, dict):
                 continue
-            port = item.get("active_port")
-            if isinstance(port, dict):
-                port = port.get("name")
-            if port is not None and not isinstance(port, str):
-                identity = None
+            name = item.get("name")
+            if not isinstance(name, str) or not name or name.endswith(".monitor") or name == SOURCE_NAME:
+                continue
+            raw_port = item.get("active_port")
+            port = raw_port.get("name") if isinstance(raw_port, dict) else raw_port
+            if isinstance(port, str) and port:
+                identity = profile_identity("Linux", name, port)
+            elif raw_port in (None, "") and not item.get("ports"):
+                # USB/virtual sources without a port have a valid source-only identity.
+                identity = profile_identity("Linux", name, "")
             else:
-                identity = profile_identity("Linux", name, port or "")
+                # A source reporting multiple possible routes without a known
+                # active route must not share an enrollment with another route.
+                identity = None
             label = f"{name} [{port}]" if isinstance(port, str) and port else name
             sources.append(Device(name, label, identity))
         return _distinct_profile_ids(sources)

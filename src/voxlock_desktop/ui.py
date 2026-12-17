@@ -118,6 +118,10 @@ class MainWindow(QMainWindow):
         self.recorder: EnrollmentWorker | None = None
         self.preview_paths: tuple[str, str] | None = None
         self._input_profiles: dict[str, str | None] = {}
+        # None means first selection; "" means an explicit choice is required.
+        self._preferred_input_profile_id = (
+            self.settings.value("input_profile_id", "") if self.settings.contains("input_profile_id") else None
+        )
         self._quit_requested = False
         self._microphone_permission_pending = False
         self.microphone_permission_result.connect(
@@ -587,7 +591,7 @@ class MainWindow(QMainWindow):
     def refresh_devices(self):
         if self.recorder is not None or self.worker is not None:
             return
-        desired_input = self._selected_profile_id() or self.settings.value("input_profile_id", "")
+        desired_input = self._preferred_input_profile_id
         self.input_combo.blockSignals(True)
         self.input_combo.clear()
         self.output_combo.clear()
@@ -597,8 +601,14 @@ class MainWindow(QMainWindow):
             for item in inputs:
                 self._input_profiles[item.key] = item.profile_id
                 self.input_combo.addItem(item.label, item.key)
-                if desired_input and item.profile_id == desired_input:
-                    self.input_combo.setCurrentIndex(self.input_combo.count() - 1)
+            if desired_input is not None:
+                # Never silently select another microphone if the previous one
+                # disappeared, changed capture mode, or became ambiguous.
+                index = next((i for i, item in enumerate(inputs)
+                              if desired_input and item.profile_id == desired_input), -1)
+                self.input_combo.setCurrentIndex(index)
+            elif self.input_combo.currentData() is not None:
+                self._preferred_input_profile_id = self._selected_profile_id() or ""
             for item in outputs:
                 self.output_combo.addItem(item.label, item.key)
             desired_output = self.settings.value("output", "")
@@ -619,6 +629,11 @@ class MainWindow(QMainWindow):
                     "connect a physical microphone or enable VM microphone passthrough "
                     "(WASAPI/MME), then click Refresh Devices."
                 )
+            elif inputs and self.input_combo.currentIndex() < 0:
+                self.message.setText(
+                    "Previous microphone is unavailable or ambiguous. "
+                    "Select an input microphone before starting."
+                )
             else:
                 self.message.setText(
                     f"Microphones found: {len(inputs)}. "
@@ -629,7 +644,7 @@ class MainWindow(QMainWindow):
             self.message.setText(f"Could not enumerate audio devices: {exc}")
         finally:
             self.input_combo.blockSignals(False)
-            self._input_changed()
+            self._input_changed(remember=False)
 
     def _selected_profile_id(self):
         return self._input_profiles.get(self.input_combo.currentData())
@@ -638,9 +653,19 @@ class MainWindow(QMainWindow):
         identity = self._selected_profile_id()
         return profile_file(identity) if identity else None
 
-    def _input_changed(self, *_):
+    def _input_changed(self, *_, remember=True):
+        if remember:
+            self._preferred_input_profile_id = self._selected_profile_id() or ""
+        self._clear_preview()
         self.refresh_profile()
         self.record_feedback.setText("Record a sample for the selected microphone.")
+
+    def _clear_preview(self):
+        # The files are retained until the next comparison, but do not present
+        # a previous microphone/session's recording as the current result.
+        self.preview_paths = None
+        self.before_button.setEnabled(False)
+        self.after_button.setEnabled(False)
 
     def refresh_profile(self):
         path = self._selected_profile()
@@ -706,11 +731,12 @@ class MainWindow(QMainWindow):
                 self.notify("Microphone access denied. Enable VoxLock Desktop in System Settings > Privacy & Security > Microphone.", error=True)
 
     def toggle_enrollment(self):
-        if self.recorder and self.recorder.isRunning():
-            self.recorder.cancel()
-            self.record_button.setEnabled(False)
+        if self.recorder is not None:
+            if self.recorder.isRunning():
+                self.recorder.cancel()
+                self.record_button.setEnabled(False)
             return
-        if self.worker and self.worker.isRunning():
+        if self.worker is not None:
             self.notify("Stop isolation before recording a new voice sample.")
             return
         if not self._microphone_permission_granted():
@@ -725,6 +751,7 @@ class MainWindow(QMainWindow):
                         "select a uniquely identifiable input before recording.", error=True)
             return
         self.settings.setValue("input_profile_id", identity)
+        self._clear_preview()
         self.recorder = EnrollmentWorker(microphone, parent=self, profile_id=identity)
         self.input_combo.setEnabled(False)
         self.refresh_button.setEnabled(False)
@@ -762,7 +789,7 @@ class MainWindow(QMainWindow):
         self.input_combo.setEnabled(True)
         self.refresh_button.setEnabled(True)
         self.record_progress.hide()
-        if self.recorder and self.recorder.cancelled.is_set():
+        if self.recorder and self.recorder.cancelled.is_set() and not self.recorder.saved:
             self.record_feedback.setText("Recording cancelled.")
         self.recorder = None
         self.refresh_profile()
@@ -776,9 +803,9 @@ class MainWindow(QMainWindow):
             self.start_processing()
 
     def start_processing(self):
-        if self.worker and self.worker.isRunning():
+        if self.worker is not None:
             return
-        if self.recorder and self.recorder.isRunning():
+        if self.recorder is not None:
             self.notify("Finish recording your voice profile first.")
             return
         if not self._microphone_permission_granted():
@@ -816,6 +843,7 @@ class MainWindow(QMainWindow):
         sample = None if automatic else str(path)
         self.settings.setValue("input_profile_id", identity or "")
         self.settings.setValue("output", output or "")
+        self._clear_preview()
         self._last_processing_error = None
         self._startup_in_progress = True
         self.worker = IsolationWorker(

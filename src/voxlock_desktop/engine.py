@@ -79,6 +79,14 @@ def save_profile(path: Path, audio: np.ndarray, cancelled: threading.Event) -> b
         temporary.unlink(missing_ok=True)
 
 
+def capture_pcm_block(session) -> np.ndarray:
+    """The enrollment WAV and live model must see the same valid mono PCM."""
+    pcm = np.asarray(session.read(), dtype=np.float32)
+    if pcm.shape != (BLOCK,) or not np.all(np.isfinite(pcm)):
+        raise RuntimeError("Capture returned invalid mono PCM")
+    return pcm
+
+
 def level_db(samples: np.ndarray) -> float:
     if len(samples) == 0:
         return -80.0
@@ -146,12 +154,14 @@ class EnrollmentWorker(QThread):
         self.profile_id = profile_id
         self.duration = duration
         self.cancelled = threading.Event()
+        self.saved = False
         self.session = None
 
     def cancel(self):
         self.cancelled.set()
-        if self.session:
-            self.session.abort_capture()
+        session = self.session
+        if session is not None:
+            session.abort_capture()
 
     def run(self):
         samples = []
@@ -161,10 +171,11 @@ class EnrollmentWorker(QThread):
             require_input_profile(self.microphone, self.profile_id)
             self.session = make_session(self.microphone, create_output=False)
             self.session.open()
+            require_input_profile(self.microphone, self.profile_id)
             for frame in range(int(self.duration * SAMPLE_RATE / BLOCK)):
                 if self.cancelled.is_set():
                     return
-                samples.append(self.session.read())
+                samples.append(capture_pcm_block(self.session).copy())
                 if frame % 5 == 0:
                     self.progress.emit(min(100, int(100 * (frame + 1) * BLOCK /
                                                     (self.duration * SAMPLE_RATE))))
@@ -179,6 +190,7 @@ class EnrollmentWorker(QThread):
             path = profile_file(self.profile_id)
             if not save_profile(path, audio, self.cancelled):
                 return
+            self.saved = True
             self.progress.emit(100)
             logger.info("Enrollment complete, voice sample saved: %s", path)
             self.success.emit(str(path))
@@ -357,6 +369,8 @@ class IsolationWorker(QThread):
                 return
             if self.profile_id is not None:
                 require_input_profile(self.microphone, self.profile_id)
+                if self.voice_sample is None or Path(self.voice_sample) != profile_file(self.profile_id):
+                    raise RuntimeError("Voice sample does not match the selected microphone profile.")
             model_dir = self._ensure_model()
             if self.cancelled.is_set():
                 return
@@ -406,11 +420,9 @@ class IsolationWorker(QThread):
             cpu_mark = time.process_time()
             wall_mark = time.monotonic()
             while not self.cancelled.is_set():
-                pcm = np.asarray(self.session.read(), dtype=np.float32)
+                pcm = capture_pcm_block(self.session)
                 if self.cancelled.is_set():
                     break
-                if pcm.shape != (BLOCK,) or not np.all(np.isfinite(pcm)):
-                    raise RuntimeError("Capture returned invalid mono PCM")
                 before_work = gate.active_blocks + gate.flushes if gate else 0
                 t0 = time.monotonic()
                 filtered = np.asarray(stream.push(pcm), dtype=np.float32)
